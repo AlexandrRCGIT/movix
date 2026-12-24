@@ -1,0 +1,564 @@
+use libloading::Library;
+use serde::Serialize;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ptr;
+use std::sync::{Arc, Mutex};
+
+const MPV_FORMAT_FLAG: c_int = 3;
+const MPV_FORMAT_DOUBLE: c_int = 5;
+
+const MPV_RENDER_PARAM_INVALID: c_int = 0;
+const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
+const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
+const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+
+#[repr(C)]
+struct MpvRenderParam {
+    param_type: c_int,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvOpenglInitParams {
+    get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    get_proc_address_ctx: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvOpenglFbo {
+    fbo: c_int,
+    w: c_int,
+    h: c_int,
+    internal_format: c_int,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlayerStateDto {
+    pub initialized: bool,
+    pub position_sec: f64,
+    pub duration_sec: f64,
+    pub paused: bool,
+    pub volume: f64,
+    pub speed: f64,
+    pub eof_reached: bool,
+    pub cache_duration_sec: f64,
+    pub buffering: bool,
+}
+
+impl Default for PlayerStateDto {
+    fn default() -> Self {
+        Self {
+            initialized: false,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            paused: true,
+            volume: 100.0,
+            speed: 1.0,
+            eof_reached: false,
+            cache_duration_sec: 0.0,
+            buffering: false,
+        }
+    }
+}
+
+struct MpvRaw {
+    _lib: Library,
+    _gl_lib: Option<Box<Library>>,
+    handle: *mut c_void,
+    render_ctx: *mut c_void,
+    mpv_terminate_destroy: unsafe extern "C" fn(*mut c_void),
+    mpv_set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
+    mpv_command: unsafe extern "C" fn(*mut c_void, *mut *const c_char) -> c_int,
+    mpv_set_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
+    mpv_set_property_string:
+        unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
+    mpv_get_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
+    mpv_render_context_create:
+        unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut MpvRenderParam) -> c_int,
+    mpv_render_context_set_update_callback:
+        unsafe extern "C" fn(*mut c_void, unsafe extern "C" fn(*mut c_void), *mut c_void),
+    mpv_render_context_update: unsafe extern "C" fn(*mut c_void) -> u64,
+    mpv_render_context_render: unsafe extern "C" fn(*mut c_void, *mut MpvRenderParam) -> c_int,
+    mpv_render_context_free: unsafe extern "C" fn(*mut c_void),
+}
+
+unsafe impl Send for MpvRaw {}
+unsafe impl Sync for MpvRaw {}
+
+impl Drop for MpvRaw {
+    fn drop(&mut self) {
+        if !self.render_ctx.is_null() {
+            unsafe {
+                (self.mpv_render_context_set_update_callback)(
+                    self.render_ctx,
+                    noop_update_cb,
+                    ptr::null_mut(),
+                );
+                (self.mpv_render_context_free)(self.render_ctx);
+            }
+            self.render_ctx = ptr::null_mut();
+        }
+        if !self.handle.is_null() {
+            unsafe { (self.mpv_terminate_destroy)(self.handle) };
+            self.handle = ptr::null_mut();
+        }
+    }
+}
+
+unsafe extern "C" fn noop_update_cb(_ctx: *mut c_void) {}
+
+unsafe extern "C" fn gl_get_proc_address(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    if ctx.is_null() || name.is_null() {
+        return ptr::null_mut();
+    }
+    let lib = &*(ctx as *const Library);
+    let c_name = CStr::from_ptr(name);
+    match lib.get::<unsafe extern "C" fn()>(c_name.to_bytes_with_nul()) {
+        Ok(sym) => *sym as *mut c_void,
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+impl MpvRaw {
+    fn create_libmpv() -> Result<Self, String> {
+        let candidates: &[&str] = if cfg!(target_os = "macos") {
+            &[
+                "/opt/homebrew/lib/libmpv.2.dylib",
+                "/opt/homebrew/lib/libmpv.dylib",
+                "/usr/local/lib/libmpv.2.dylib",
+                "libmpv.2.dylib",
+                "libmpv.dylib",
+            ]
+        } else if cfg!(target_os = "windows") {
+            &["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll"]
+        } else {
+            &["libmpv.so.2", "libmpv.so"]
+        };
+
+        let mut last_err = String::new();
+        let mut loaded = None;
+        for path in candidates {
+            match unsafe { Library::new(path) } {
+                Ok(lib) => {
+                    loaded = Some(lib);
+                    break;
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        let lib = loaded.ok_or_else(|| format!("Failed to load libmpv: {last_err}"))?;
+
+        unsafe {
+            let mpv_create: unsafe extern "C" fn() -> *mut c_void = *lib
+                .get::<unsafe extern "C" fn() -> *mut c_void>(b"mpv_create\0")
+                .map_err(|e| e.to_string())?;
+            let mpv_initialize = *lib
+                .get::<unsafe extern "C" fn(*mut c_void) -> c_int>(b"mpv_initialize\0")
+                .map_err(|e| e.to_string())?;
+            let mpv_terminate_destroy = *lib
+                .get::<unsafe extern "C" fn(*mut c_void)>(b"mpv_terminate_destroy\0")
+                .map_err(|e| e.to_string())?;
+            let mpv_set_option_string = *lib
+                .get::<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int>(
+                    b"mpv_set_option_string\0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mpv_command = *lib
+                .get::<unsafe extern "C" fn(*mut c_void, *mut *const c_char) -> c_int>(
+                    b"mpv_command\0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mpv_set_property = *lib
+                .get::<unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int>(
+                    b"mpv_set_property\0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mpv_set_property_string = *lib
+                .get::<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int>(
+                    b"mpv_set_property_string\0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mpv_get_property = *lib
+                .get::<unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int>(
+                    b"mpv_get_property\0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mpv_render_context_create = *lib
+                .get::<unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut MpvRenderParam) -> c_int>(
+                    b"mpv_render_context_create\0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mpv_render_context_set_update_callback = *lib
+                .get::<unsafe extern "C" fn(*mut c_void, unsafe extern "C" fn(*mut c_void), *mut c_void)>(
+                    b"mpv_render_context_set_update_callback\0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mpv_render_context_update = *lib
+                .get::<unsafe extern "C" fn(*mut c_void) -> u64>(b"mpv_render_context_update\0")
+                .map_err(|e| e.to_string())?;
+            let mpv_render_context_render = *lib
+                .get::<unsafe extern "C" fn(*mut c_void, *mut MpvRenderParam) -> c_int>(
+                    b"mpv_render_context_render\0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mpv_render_context_free = *lib
+                .get::<unsafe extern "C" fn(*mut c_void)>(b"mpv_render_context_free\0")
+                .map_err(|e| e.to_string())?;
+
+            let handle = mpv_create();
+            if handle.is_null() {
+                return Err("mpv_create returned null".into());
+            }
+
+            let raw = Self {
+                _lib: lib,
+                _gl_lib: None,
+                handle,
+                render_ctx: ptr::null_mut(),
+                mpv_terminate_destroy,
+                mpv_set_option_string,
+                mpv_command,
+                mpv_set_property,
+                mpv_set_property_string,
+                mpv_get_property,
+                mpv_render_context_create,
+                mpv_render_context_set_update_callback,
+                mpv_render_context_update,
+                mpv_render_context_render,
+                mpv_render_context_free,
+            };
+
+            raw.set_opt("vo", "libmpv");
+            if cfg!(target_os = "macos") {
+                raw.set_opt("hwdec", "videotoolbox-copy");
+            } else {
+                raw.set_opt("hwdec", "auto-safe");
+            }
+            raw.set_opt("keep-open", "yes");
+            raw.set_opt("osc", "no");
+            raw.set_opt("input-default-bindings", "no");
+            raw.set_opt("input-vo-keyboard", "no");
+            raw.set_opt("sub-auto", "fuzzy");
+            raw.set_opt("cache", "yes");
+            raw.set_opt("demuxer-readahead-secs", "30");
+            raw.set_opt("demuxer-max-bytes", "150MiB");
+            raw.set_opt("cache-pause", "yes");
+            raw.set_opt("cache-pause-wait", "3");
+
+            let rc = (mpv_initialize)(raw.handle);
+            if rc < 0 {
+                return Err(format!("mpv_initialize failed with code {rc}"));
+            }
+
+            Ok(raw)
+        }
+    }
+
+    /// Must be called on the thread where the OpenGL context is current.
+    unsafe fn init_gl_render_context(
+        &mut self,
+        update_cb: unsafe extern "C" fn(*mut c_void),
+        cb_ctx: *mut c_void,
+    ) -> Result<(), String> {
+        if !self.render_ctx.is_null() {
+            return Ok(());
+        }
+
+        let gl_lib = Box::new(
+            Library::new("/System/Library/Frameworks/OpenGL.framework/OpenGL")
+                .map_err(|e| format!("Failed to load OpenGL.framework: {e}"))?,
+        );
+        let gl_lib_ptr = &*gl_lib as *const Library as *mut c_void;
+
+        let api_type = CString::new("opengl").unwrap();
+        let mut init_params = MpvOpenglInitParams {
+            get_proc_address: gl_get_proc_address,
+            get_proc_address_ctx: gl_lib_ptr,
+        };
+
+        let mut params = [
+            MpvRenderParam {
+                param_type: MPV_RENDER_PARAM_API_TYPE,
+                data: api_type.as_ptr() as *mut c_void,
+            },
+            MpvRenderParam {
+                param_type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+                data: &mut init_params as *mut MpvOpenglInitParams as *mut c_void,
+            },
+            MpvRenderParam {
+                param_type: MPV_RENDER_PARAM_INVALID,
+                data: ptr::null_mut(),
+            },
+        ];
+
+        let mut ctx: *mut c_void = ptr::null_mut();
+        let rc = (self.mpv_render_context_create)(&mut ctx, self.handle, params.as_mut_ptr());
+        if rc < 0 || ctx.is_null() {
+            return Err(format!("mpv_render_context_create failed with code {rc}"));
+        }
+
+        (self.mpv_render_context_set_update_callback)(ctx, update_cb, cb_ctx);
+        self._gl_lib = Some(gl_lib);
+        self.render_ctx = ctx;
+        Ok(())
+    }
+
+    unsafe fn render_gl_frame(&self, width: i32, height: i32) -> bool {
+        if self.render_ctx.is_null() || width <= 0 || height <= 0 {
+            return false;
+        }
+        let flags = (self.mpv_render_context_update)(self.render_ctx);
+        if (flags & 1) == 0 {
+            return false;
+        }
+        let mut fbo = MpvOpenglFbo {
+            fbo: 0,
+            w: width,
+            h: height,
+            internal_format: 0,
+        };
+        let mut flip_y: c_int = 1;
+        let mut params = [
+            MpvRenderParam {
+                param_type: MPV_RENDER_PARAM_OPENGL_FBO,
+                data: &mut fbo as *mut MpvOpenglFbo as *mut c_void,
+            },
+            MpvRenderParam {
+                param_type: MPV_RENDER_PARAM_FLIP_Y,
+                data: &mut flip_y as *mut c_int as *mut c_void,
+            },
+            MpvRenderParam {
+                param_type: MPV_RENDER_PARAM_INVALID,
+                data: ptr::null_mut(),
+            },
+        ];
+        (self.mpv_render_context_render)(self.render_ctx, params.as_mut_ptr());
+        true
+    }
+
+    fn set_opt(&self, key: &str, val: &str) {
+        if let (Ok(k), Ok(v)) = (CString::new(key), CString::new(val)) {
+            unsafe {
+                (self.mpv_set_option_string)(self.handle, k.as_ptr(), v.as_ptr());
+            }
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Result<(), String> {
+        let cstrings: Vec<CString> = args
+            .iter()
+            .map(|s| CString::new(*s).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(ptr::null());
+        let rc = unsafe { (self.mpv_command)(self.handle, ptrs.as_mut_ptr()) };
+        if rc < 0 {
+            Err(format!("mpv_command {:?} failed: {rc}", args))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn set_double(&self, prop: &str, mut val: f64) {
+        if let Ok(k) = CString::new(prop) {
+            unsafe {
+                (self.mpv_set_property)(
+                    self.handle,
+                    k.as_ptr(),
+                    MPV_FORMAT_DOUBLE,
+                    &mut val as *mut f64 as *mut c_void,
+                );
+            }
+        }
+    }
+
+    fn set_flag(&self, prop: &str, val: bool) {
+        if let Ok(k) = CString::new(prop) {
+            let mut flag: c_int = if val { 1 } else { 0 };
+            unsafe {
+                (self.mpv_set_property)(
+                    self.handle,
+                    k.as_ptr(),
+                    MPV_FORMAT_FLAG,
+                    &mut flag as *mut c_int as *mut c_void,
+                );
+            }
+        }
+    }
+
+    fn set_str(&self, prop: &str, val: &str) {
+        if let (Ok(k), Ok(v)) = (CString::new(prop), CString::new(val)) {
+            unsafe {
+                (self.mpv_set_property_string)(self.handle, k.as_ptr(), v.as_ptr());
+            }
+        }
+    }
+
+    fn get_double(&self, prop: &str) -> Option<f64> {
+        let k = CString::new(prop).ok()?;
+        let mut out: f64 = 0.0;
+        let rc = unsafe {
+            (self.mpv_get_property)(
+                self.handle,
+                k.as_ptr(),
+                MPV_FORMAT_DOUBLE,
+                &mut out as *mut f64 as *mut c_void,
+            )
+        };
+        if rc >= 0 {
+            Some(out)
+        } else {
+            None
+        }
+    }
+
+    fn get_flag(&self, prop: &str) -> Option<bool> {
+        let k = CString::new(prop).ok()?;
+        let mut out: c_int = 0;
+        let rc = unsafe {
+            (self.mpv_get_property)(
+                self.handle,
+                k.as_ptr(),
+                MPV_FORMAT_FLAG,
+                &mut out as *mut c_int as *mut c_void,
+            )
+        };
+        if rc >= 0 {
+            Some(out != 0)
+        } else {
+            None
+        }
+    }
+}
+
+pub struct PlayerController {
+    mpv: Mutex<Option<MpvRaw>>,
+}
+
+impl PlayerController {
+    pub fn new() -> Self {
+        Self {
+            mpv: Mutex::new(None),
+        }
+    }
+
+    pub fn ensure_created(&self) -> Result<(), String> {
+        let mut guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        if guard.is_none() {
+            *guard = Some(MpvRaw::create_libmpv()?);
+        }
+        Ok(())
+    }
+
+    /// Must be called on main thread with OpenGL context current.
+    pub unsafe fn init_gl_render(
+        self: &Arc<Self>,
+        update_cb: unsafe extern "C" fn(*mut c_void),
+        cb_ctx: *mut c_void,
+    ) -> Result<(), String> {
+        let mut guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_mut().ok_or("Player not created")?;
+        mpv.init_gl_render_context(update_cb, cb_ctx)
+    }
+
+    pub unsafe fn render_gl_frame(&self, width: i32, height: i32) -> bool {
+        if let Ok(guard) = self.mpv.lock() {
+            if let Some(mpv) = guard.as_ref() {
+                return mpv.render_gl_frame(width, height);
+            }
+        }
+        false
+    }
+
+    pub fn load_url(&self, url: &str) -> Result<(), String> {
+        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_ref().ok_or("Player not initialized")?;
+        // Start paused so the frontend can pre-buffer ~10s before playback
+        mpv.set_flag("pause", true);
+        mpv.command(&["loadfile", url, "replace"])
+    }
+
+    pub fn set_pause(&self, paused: bool) -> Result<(), String> {
+        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_ref().ok_or("Player not initialized")?;
+        mpv.set_flag("pause", paused);
+        Ok(())
+    }
+
+    pub fn toggle_pause(&self) -> Result<(), String> {
+        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_ref().ok_or("Player not initialized")?;
+        let paused = mpv.get_flag("pause").unwrap_or(false);
+        mpv.set_flag("pause", !paused);
+        Ok(())
+    }
+
+    pub fn seek(&self, position_sec: f64) -> Result<(), String> {
+        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_ref().ok_or("Player not initialized")?;
+        mpv.command(&["seek", &position_sec.to_string(), "absolute"])
+    }
+
+    pub fn set_volume(&self, volume: f64) -> Result<(), String> {
+        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_ref().ok_or("Player not initialized")?;
+        mpv.set_double("volume", volume.clamp(0.0, 150.0));
+        Ok(())
+    }
+
+    pub fn set_speed(&self, speed: f64) -> Result<(), String> {
+        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_ref().ok_or("Player not initialized")?;
+        mpv.set_double("speed", speed.clamp(0.25, 4.0));
+        Ok(())
+    }
+
+    pub fn set_anime4k(&self, preset: &str) -> Result<(), String> {
+        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_ref().ok_or("Player not initialized")?;
+        match preset {
+            "off" => {
+                mpv.set_str("scale", "bilinear");
+                mpv.set_str("glsl-shaders", "");
+            }
+            "hq" => {
+                mpv.set_str("scale", "ewa_lanczossharp");
+                mpv.set_str("cscale", "ewa_lanczossharp");
+                mpv.set_str("dscale", "mitchell");
+            }
+            _ => {
+                mpv.set_str("scale", "spline36");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn stop(&self) -> Result<(), String> {
+        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        if let Some(mpv) = guard.as_ref() {
+            let _ = mpv.command(&["stop"]);
+        }
+        Ok(())
+    }
+
+    pub fn get_state(&self) -> PlayerStateDto {
+        let Ok(guard) = self.mpv.lock() else {
+            return PlayerStateDto::default();
+        };
+        let Some(mpv) = guard.as_ref() else {
+            return PlayerStateDto::default();
+        };
+        PlayerStateDto {
+            initialized: true,
+            position_sec: mpv.get_double("time-pos").unwrap_or(0.0),
+            duration_sec: mpv.get_double("duration").unwrap_or(0.0),
+            paused: mpv.get_flag("pause").unwrap_or(true),
+            volume: mpv.get_double("volume").unwrap_or(100.0),
+            speed: mpv.get_double("speed").unwrap_or(1.0),
+            eof_reached: mpv.get_flag("eof-reached").unwrap_or(false),
+            cache_duration_sec: mpv.get_double("demuxer-cache-duration").unwrap_or(0.0),
+            buffering: mpv.get_flag("paused-for-cache").unwrap_or(false),
+        }
+    }
+}

@@ -1,0 +1,298 @@
+use async_trait::async_trait;
+use movex_shared::{
+    Episode, SearchFilter, SkipTimestamps, StreamKind, StreamSource, TitleDetails, TitleSummary,
+};
+use reqwest::Client;
+use serde::Deserialize;
+
+use super::AnimeProvider;
+
+const API_BASE: &str = "https://aniliberty.top/api/v1";
+const CDN_BASE: &str = "https://aniliberty.top";
+
+pub struct AniLibriaProvider {
+    client: Client,
+}
+
+impl AniLibriaProvider {
+    pub fn new() -> Self {
+        Self {
+            client: Client::new(),
+        }
+    }
+
+    fn resolve_asset(path: Option<String>) -> Option<String> {
+        path.map(|u| {
+            if u.starts_with("http") {
+                u
+            } else {
+                format!("{CDN_BASE}{u}")
+            }
+        })
+    }
+
+    fn map_summary(r: ApiRelease) -> TitleSummary {
+        let poster_path = r.poster.and_then(|p| {
+            p.optimized
+                .and_then(|o| o.preview.or(o.src))
+                .or(p.preview)
+                .or(p.src)
+        });
+
+        let status = if r.is_ongoing.unwrap_or(false) {
+            Some("Онгоинг".to_string())
+        } else {
+            Some("Завершён".to_string())
+        };
+
+        let genres = r
+            .genres
+            .unwrap_or_default()
+            .into_iter()
+            .map(|g| g.name)
+            .collect();
+
+        TitleSummary {
+            id: r.id.to_string(),
+            provider: "anilibria".into(),
+            title_ru: r.name.main,
+            title_en: r.name.english,
+            poster_url: Self::resolve_asset(poster_path),
+            year: r.year,
+            season: r.season.and_then(|s| s.description.or(s.value)),
+            status,
+            episodes_count: r.episodes_total,
+            genres,
+        }
+    }
+}
+
+#[async_trait]
+impl AnimeProvider for AniLibriaProvider {
+    fn id(&self) -> &'static str {
+        "anilibria"
+    }
+
+    async fn search(&self, filter: SearchFilter) -> Result<Vec<TitleSummary>, String> {
+        let limit = filter.limit.unwrap_or(20);
+
+        let url = if let Some(q) = filter.query.filter(|q| !q.trim().is_empty()) {
+            format!("{API_BASE}/app/search/releases?query={}", urlencoding_simple(&q))
+        } else {
+            format!("{API_BASE}/anime/releases/latest?limit={limit}")
+        };
+
+        let resp = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if !resp.status().is_success() {
+            return Err(format!("AniLibria API HTTP {}", resp.status()));
+        }
+
+        let releases: Vec<ApiRelease> = resp.json().await.map_err(|e| e.to_string())?;
+        Ok(releases.into_iter().map(Self::map_summary).collect())
+    }
+
+    async fn get_title_details(&self, id: &str) -> Result<TitleDetails, String> {
+        let url = format!("{API_BASE}/anime/releases/{id}");
+        let r: ApiRelease = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let description = r.description.clone();
+        let age_rating = r.age_rating.as_ref().and_then(|a| a.label.clone());
+        let type_label = r.release_type.as_ref().and_then(|t| t.description.clone());
+        let mut summary = Self::map_summary(r);
+        if summary.episodes_count.is_none() {
+            summary.episodes_count = None;
+        }
+
+        Ok(TitleDetails {
+            summary,
+            description,
+            age_rating,
+            type_label,
+        })
+    }
+
+    async fn get_episodes(&self, id: &str) -> Result<Vec<Episode>, String> {
+        let url = format!("{API_BASE}/anime/releases/{id}");
+        let r: ApiRelease = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let episodes = r
+            .episodes
+            .unwrap_or_default()
+            .into_iter()
+            .map(|ep| {
+                let preview_path = ep.preview.and_then(|p| {
+                    p.optimized
+                        .and_then(|o| o.preview.or(o.src))
+                        .or(p.preview)
+                        .or(p.src)
+                });
+                let skips = Some(SkipTimestamps {
+                    opening_start: ep.opening.as_ref().and_then(|o| o.start),
+                    opening_end: ep.opening.as_ref().and_then(|o| o.stop),
+                    ending_start: ep.ending.as_ref().and_then(|e| e.start),
+                    ending_end: ep.ending.as_ref().and_then(|e| e.stop),
+                });
+
+                Episode {
+                    id: ep.id,
+                    number: ep.ordinal.round().max(1.0) as u32,
+                    name: ep.name,
+                    preview_url: Self::resolve_asset(preview_path),
+                    duration_sec: ep.duration,
+                    skips,
+                }
+            })
+            .collect();
+
+        Ok(episodes)
+    }
+
+    async fn get_stream_sources(
+        &self,
+        title_id: &str,
+        episode_number: u32,
+    ) -> Result<Vec<StreamSource>, String> {
+        let url = format!("{API_BASE}/anime/releases/{title_id}");
+        let r: ApiRelease = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut sources = Vec::new();
+        if let Some(ep) = r
+            .episodes
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| (e.ordinal.round().max(1.0) as u32) == episode_number)
+        {
+            for (quality, url_opt) in [
+                ("1080p", ep.hls_1080),
+                ("720p", ep.hls_720),
+                ("480p", ep.hls_480),
+            ] {
+                if let Some(u) = url_opt {
+                    sources.push(StreamSource {
+                        kind: StreamKind::Hls,
+                        quality: quality.into(),
+                        url: u,
+                        label: Some(format!("HLS {quality}")),
+                    });
+                }
+            }
+        }
+
+        Ok(sources)
+    }
+}
+
+fn urlencoding_simple(input: &str) -> String {
+    input
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".to_string(),
+            _ => format!("%{:02X}", b),
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct ApiRelease {
+    id: u64,
+    name: ApiName,
+    year: Option<i32>,
+    season: Option<ApiValueDesc>,
+    #[serde(rename = "type")]
+    release_type: Option<ApiValueDesc>,
+    poster: Option<ApiPoster>,
+    is_ongoing: Option<bool>,
+    age_rating: Option<ApiAgeRating>,
+    description: Option<String>,
+    episodes_total: Option<u32>,
+    genres: Option<Vec<ApiGenre>>,
+    episodes: Option<Vec<ApiEpisode>>,
+}
+
+#[derive(Deserialize)]
+struct ApiName {
+    main: String,
+    english: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiValueDesc {
+    value: Option<String>,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiAgeRating {
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiPoster {
+    src: Option<String>,
+    preview: Option<String>,
+    optimized: Option<ApiPosterOptimized>,
+}
+
+#[derive(Deserialize)]
+struct ApiPosterOptimized {
+    src: Option<String>,
+    preview: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiGenre {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct ApiEpisode {
+    id: String,
+    name: Option<String>,
+    ordinal: f64,
+    opening: Option<ApiSkipRange>,
+    ending: Option<ApiSkipRange>,
+    preview: Option<ApiPoster>,
+    hls_480: Option<String>,
+    hls_720: Option<String>,
+    hls_1080: Option<String>,
+    duration: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct ApiSkipRange {
+    start: Option<f64>,
+    stop: Option<f64>,
+}

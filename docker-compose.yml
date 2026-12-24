@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: movex-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-movex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-movex}
+      POSTGRES_DB: ${POSTGRES_DB:-movex}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - movex_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-movex} -d ${POSTGRES_DB:-movex}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    container_name: movex-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-movex}:${POSTGRES_PASSWORD:-movex}@postgres:5432/${POSTGRES_DB:-movex}
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-in-production}
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: 8080
+      RUST_LOG: ${RUST_LOG:-movex_server=debug,tower_http=info}
+    ports:
+      - "${SERVER_PORT:-8080}:8080"
+
+volumes:
+  movex_pg_data:

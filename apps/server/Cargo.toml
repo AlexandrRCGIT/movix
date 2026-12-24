@@ -1,0 +1,24 @@
+[package]
+name = "movex-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+movex-shared = { path = "../../crates/shared" }
+axum = { version = "0.8", features = ["ws"] }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "uuid", "chrono", "migrate"] }
+argon2 = "0.5"
+jsonwebtoken = "9"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dashmap = "6"
+rand = "0.8"
+dotenvy = "0.15"
+futures-util = "0.3"
