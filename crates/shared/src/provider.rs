@@ -31,6 +31,7 @@ pub struct TitleDetails {
     pub description: Option<String>,
     pub age_rating: Option<String>,
     pub type_label: Option<String>,
+    pub shikimori_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -11,6 +11,7 @@ use crate::config::Config;
 pub struct AppState {
     pub db: PgPool,
     pub config: Config,
+    pub http: reqwest::Client,
     pub rooms: Arc<DashMap<String, Arc<RoomHandle>>>,
 }
 

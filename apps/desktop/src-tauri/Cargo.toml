@@ -20,6 +20,8 @@ thiserror.workspace = true
 async-trait = "0.1"
 reqwest = { version = "0.12", features = ["json"] }
 libloading = "0.8"
+librqbit = { version = "9.1", features = ["http-api", "tracing-subscriber-utils"] }
+librqbit-dualstack-sockets = "0.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

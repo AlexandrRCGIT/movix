@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ru" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Видеоплеер — Kadr</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../tailwind.config.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; } [hidden] { display: none !important; }</style>
+</head>
+<body class="bg-dark-surface text-dark-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col bg-dark-surface text-dark-on-surface">
+
+    <!-- Contextual Player Window Top Bar (macOS Vibrancy) -->
+    <header class="bg-dark-surface-container-lowest/85 backdrop-blur-2xl border-b border-dark-outline-variant/60 px-page-margin h-14 flex items-center justify-between gap-gutter-lg shrink-0">
+      <div class="flex items-center gap-gutter-md">
+        <div class="flex items-center gap-gutter-sm" aria-hidden="true">
+          <span class="w-3 h-3 rounded-full bg-dark-error"></span>
+          <span class="w-3 h-3 rounded-full bg-accent-rating"></span>
+          <span class="w-3 h-3 rounded-full bg-accent-watched"></span>
+        </div>
+        <a href="#title-detail" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-dark-surface-container-low border border-dark-outline-variant/60 hover:bg-dark-surface-container text-dark-on-surface transition-colors duration-state-change shrink-0">
+          <span class="material-symbols-outlined text-body-lg" aria-hidden="true">chevron_left</span>
+          <span class="font-label text-label-lg" data-design-text-token="label-lg">К карточке тайтла</span>
+        </a>
+        <div class="h-4 w-px bg-dark-outline-variant/60 shrink-0" aria-hidden="true"></div>
+        <div class="flex items-baseline gap-gutter-sm min-w-0">
+          <h1 class="font-headline text-title-lg text-dark-on-surface truncate" data-design-text-token="title-lg">Провожающая в последний путь Фрирен</h1>
+          <span class="text-body-md text-dark-on-surface-variant shrink-0" data-design-text-token="body-md">Сезон 1 • Серия 5. Призраки мёртвых</span>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-gutter-sm shrink-0">
+        <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-dark-surface-container-low border border-dark-outline-variant/60 text-dark-on-surface hover:bg-dark-surface-container transition-colors duration-state-change shrink-0">
+          <span class="material-symbols-outlined text-body-md text-dark-tertiary" aria-hidden="true">group_add</span>
+          <span class="font-label text-label-md" data-design-text-token="label-md">Создать комнату</span>
+        </button>
+        <span class="px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-dark-outline-variant/60 font-mono text-mono-sm text-dark-on-surface-variant shrink-0" data-design-text-token="mono-sm">1080p • HEVC</span>
+      </div>
+    </header>
+
+    <!-- Main Cinema Stage + Episode Side Drawer -->
+    <main class="flex-1 grid grid-cols-12 bg-dark-surface">
+
+      <!-- Video Stage (9 cols) -->
+      <section aria-label="Окно видеоплеера" class="col-span-9 flex flex-col justify-between p-gutter-lg gap-gutter-md">
+
+        <!-- 16:9 Video Frame -->
+        <div class="relative aspect-video w-full rounded-md overflow-hidden bg-dark-surface-container-lowest ring-1 ring-dark-outline-variant/60">
+          <img src="../../images/scene_player_frame.jpg" alt="Кадр воспроизведения" class="w-full h-full object-cover" />
+
+          <!-- Subtitle Overlay (Apple TV+ Frosted Pill) -->
+          <div class="absolute bottom-20 inset-x-0 flex justify-center px-gutter-xl pointer-events-none">
+            <p class="px-gutter-lg py-gutter-xs rounded-sm bg-dark-surface/80 backdrop-blur-md text-dark-on-surface font-body text-body-lg text-center" data-design-text-token="body-lg">
+              «Если пройдёт ещё десять лет, мы снова соберёмся на этом же холме.»
+            </p>
+          </div>
+
+          <!-- Skip Intro Floating Glass Action -->
+          <div class="absolute bottom-6 right-6">
+            <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-dark-surface-container/80 backdrop-blur-xl border border-dark-outline-variant/60 text-dark-on-surface hover:bg-dark-surface-container-high transition-colors duration-state-change">
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Пропустить опенинг</span>
+              <span class="material-symbols-outlined text-body-lg" aria-hidden="true">skip_next</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Apple TV+ Translucent Player HUD Controls -->
+        <div class="rounded-md bg-dark-surface-container-low/90 backdrop-blur-2xl border border-dark-outline-variant/60 p-gutter-md space-y-gutter-md">
+
+          <!-- Timeline Scrubber with Chapters -->
+          <div class="space-y-gutter-xs">
+            <div class="flex items-center justify-between text-mono-sm font-mono text-dark-on-surface-variant tabular-nums">
+              <span data-design-text-token="mono-sm">11:42</span>
+              <span class="text-dark-on-surface" data-design-text-token="mono-sm">Глава: Основная часть</span>
+              <span data-design-text-token="mono-sm">24:10</span>
+            </div>
+            <div class="relative h-2 w-full rounded-full bg-dark-surface-container-highest overflow-hidden cursor-pointer">
+              <!-- Buffered -->
+              <div class="absolute inset-y-0 left-0 w-3/4 bg-dark-outline/50"></div>
+              <!-- Progress -->
+              <div class="absolute inset-y-0 left-0 w-1/2 bg-dark-primary"></div>
+              <!-- Chapter Markers (OP / ED) -->
+              <div class="absolute inset-y-0 left-[8%] w-0.5 bg-dark-surface" title="Конец опенинга"></div>
+              <div class="absolute inset-y-0 left-[88%] w-0.5 bg-dark-surface" title="Начало эндинга"></div>
+            </div>
+          </div>
+
+          <!-- Transport & Audio/Subtitle Bar -->
+          <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+
+            <!-- Left: Playback Transport -->
+            <div class="flex items-center gap-gutter-sm">
+              <button type="button" aria-label="Предыдущая серия" class="w-9 h-9 rounded-full flex items-center justify-center text-dark-on-surface-variant hover:bg-dark-surface-container hover:text-dark-on-surface transition-colors">
+                <span class="material-symbols-outlined text-headline-md" aria-hidden="true">skip_previous</span>
+              </button>
+              <button type="button" aria-label="Назад на 10 секунд" class="w-9 h-9 rounded-full flex items-center justify-center text-dark-on-surface-variant hover:bg-dark-surface-container hover:text-dark-on-surface transition-colors">
+                <span class="material-symbols-outlined text-headline-md" aria-hidden="true">replay_10</span>
+              </button>
+              <button id="play-toggle" type="button" aria-label="Пауза" class="w-11 h-11 rounded-full bg-dark-primary text-dark-on-primary flex items-center justify-center hover:opacity-90 transition-opacity shadow-lg">
+                <span class="material-symbols-outlined text-headline-lg" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">pause</span>
+              </button>
+              <button type="button" aria-label="Вперёд на 10 секунд" class="w-9 h-9 rounded-full flex items-center justify-center text-dark-on-surface-variant hover:bg-dark-surface-container hover:text-dark-on-surface transition-colors">
+                <span class="material-symbols-outlined text-headline-md" aria-hidden="true">forward_10</span>
+              </button>
+              <button type="button" aria-label="Следующая серия" class="w-9 h-9 rounded-full flex items-center justify-center text-dark-on-surface-variant hover:bg-dark-surface-container hover:text-dark-on-surface transition-colors">
+                <span class="material-symbols-outlined text-headline-md" aria-hidden="true">skip_next</span>
+              </button>
+
+              <!-- Volume -->
+              <div class="flex items-center gap-gutter-xs pl-gutter-sm">
+                <button type="button" aria-label="Выключить звук" class="w-8 h-8 rounded-full flex items-center justify-center text-dark-on-surface-variant hover:text-dark-on-surface">
+                  <span class="material-symbols-outlined text-title-lg" aria-hidden="true">volume_up</span>
+                </button>
+                <div class="w-20 h-1.5 rounded-full bg-dark-surface-container-highest overflow-hidden">
+                  <div class="h-full w-4/5 bg-dark-primary"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right: Tracks, Speed, Quality, PiP & Fullscreen -->
+            <div class="flex items-center gap-gutter-sm">
+              <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-dark-surface-container border border-dark-outline-variant/60 text-dark-on-surface hover:bg-dark-surface-container-high transition-colors">
+                <span class="material-symbols-outlined text-body-lg" aria-hidden="true">record_voice_over</span>
+                <span class="font-label text-label-md" data-design-text-token="label-md">AniLibria</span>
+              </button>
+
+              <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-dark-tertiary-container border border-dark-tertiary/40 text-dark-on-tertiary-container hover:opacity-90 transition-opacity">
+                <span class="material-symbols-outlined text-body-lg" aria-hidden="true">subtitles</span>
+                <span class="font-label text-label-md" data-design-text-token="label-md">Рус • ASS</span>
+              </button>
+
+              <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-dark-surface-container border border-dark-outline-variant/60 text-dark-on-surface hover:bg-dark-surface-container-high transition-colors">
+                <span class="material-symbols-outlined text-body-lg" aria-hidden="true">speed</span>
+                <span class="font-mono text-mono-sm" data-design-text-token="mono-sm">1.0x</span>
+              </button>
+
+              <button type="button" aria-label="Картинка в картинке" class="w-9 h-9 rounded-full flex items-center justify-center text-dark-on-surface-variant hover:bg-dark-surface-container hover:text-dark-on-surface transition-colors">
+                <span class="material-symbols-outlined text-title-lg" aria-hidden="true">picture_in_picture_alt</span>
+              </button>
+
+              <button type="button" aria-label="На весь экран" class="w-9 h-9 rounded-full flex items-center justify-center text-dark-on-surface-variant hover:bg-dark-surface-container hover:text-dark-on-surface transition-colors">
+                <span class="material-symbols-outlined text-title-lg" aria-hidden="true">fullscreen</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Keyboard Shortcuts Hint Row -->
+          <div class="flex items-center justify-between pt-gutter-xs border-t border-dark-outline-variant/50 text-dark-on-surface-variant">
+            <div class="flex items-center gap-gutter-lg font-mono text-mono-sm">
+              <span data-design-text-token="mono-sm"><kbd class="px-1.5 py-0.5 rounded-sm bg-dark-surface-container">Space</kbd> Пауза</span>
+              <span data-design-text-token="mono-sm"><kbd class="px-1.5 py-0.5 rounded-sm bg-dark-surface-container">←/→</kbd> ±10 сек</span>
+              <span data-design-text-token="mono-sm"><kbd class="px-1.5 py-0.5 rounded-sm bg-dark-surface-container">C</kbd> Субтитры</span>
+              <span data-design-text-token="mono-sm"><kbd class="px-1.5 py-0.5 rounded-sm bg-dark-surface-container">F</kbd> Полный экран</span>
+            </div>
+            <span class="font-mono text-mono-sm" data-design-text-token="mono-sm">Аппаратное декодирование: Вкл</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Episode Playlist & Autoplay (3 cols) -->
+      <aside aria-label="Список серий" class="col-span-3 bg-dark-surface-container-lowest border-l border-dark-outline-variant/60 p-gutter-lg flex flex-col gap-gutter-md">
+        <div class="flex items-center justify-between">
+          <h2 class="font-headline text-title-lg text-dark-on-surface" data-design-text-token="title-lg">Сезон 1 • Серии</h2>
+          <label class="inline-flex items-center gap-gutter-xs cursor-pointer">
+            <span class="font-label text-label-sm text-dark-on-surface-variant" data-design-text-token="label-sm">Автопереход</span>
+            <input type="checkbox" checked class="rounded-sm bg-dark-surface-container border-dark-outline-variant text-dark-tertiary focus:ring-0" />
+          </label>
+        </div>
+
+        <div class="space-y-gutter-sm">
+          <!-- Episode 4 -->
+          <button type="button" class="w-full text-left flex items-center gap-gutter-sm p-gutter-sm rounded bg-dark-surface-container-low hover:bg-dark-surface-container transition-colors">
+            <span class="font-mono text-mono-sm text-dark-secondary w-6 shrink-0 tabular-nums" data-design-text-token="mono-sm">04</span>
+            <div class="min-w-0 flex-1">
+              <p class="font-title text-title-md text-dark-on-surface-variant truncate" data-design-text-token="title-md">Земля упокоения душ</p>
+              <p class="font-mono text-mono-sm text-dark-secondary tabular-nums" data-design-text-token="mono-sm">Просмотрено • 24:10</p>
+            </div>
+          </button>
+
+          <!-- Episode 5 (Playing) -->
+          <button type="button" class="w-full text-left flex items-center gap-gutter-sm p-gutter-sm rounded bg-dark-surface-container ring-1 ring-dark-primary/50">
+            <span class="material-symbols-outlined text-body-lg text-dark-primary w-6 shrink-0" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">play_arrow</span>
+            <div class="min-w-0 flex-1">
+              <p class="font-title text-title-md text-dark-on-surface truncate" data-design-text-token="title-md">Призраки мёртвых</p>
+              <p class="font-mono text-mono-sm text-dark-primary tabular-nums" data-design-text-token="mono-sm">11:42 / 24:10</p>
+            </div>
+          </button>
+
+          <!-- Episode 6 -->
+          <button type="button" class="w-full text-left flex items-center gap-gutter-sm p-gutter-sm rounded bg-dark-surface-container-low hover:bg-dark-surface-container transition-colors">
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant w-6 shrink-0 tabular-nums" data-design-text-token="mono-sm">06</span>
+            <div class="min-w-0 flex-1">
+              <p class="font-title text-title-md text-dark-on-surface truncate" data-design-text-token="title-md">Герой деревни</p>
+              <p class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-sm">24:10</p>
+            </div>
+          </button>
+
+          <!-- Episode 7 -->
+          <button type="button" class="w-full text-left flex items-center gap-gutter-sm p-gutter-sm rounded bg-dark-surface-container-low hover:bg-dark-surface-container transition-colors">
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant w-6 shrink-0 tabular-nums" data-design-text-token="mono-sm">07</span>
+            <div class="min-w-0 flex-1">
+              <p class="font-title text-title-md text-dark-on-surface truncate" data-design-text-token="title-md">Как в сказке</p>
+              <p class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-sm">24:10</p>
+            </div>
+          </button>
+
+          <!-- Episode 8 -->
+          <button type="button" class="w-full text-left flex items-center gap-gutter-sm p-gutter-sm rounded bg-dark-surface-container-low hover:bg-dark-surface-container transition-colors">
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant w-6 shrink-0 tabular-nums" data-design-text-token="mono-sm">08</span>
+            <div class="min-w-0 flex-1">
+              <p class="font-title text-title-md text-dark-on-surface truncate" data-design-text-token="title-md">Палач Аура</p>
+              <p class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-sm">24:10</p>
+            </div>
+          </button>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+    const playBtn = document.getElementById('play-toggle');
+    if (playBtn) {
+      playBtn.addEventListener('click', () => {
+        const icon = playBtn.querySelector('.material-symbols-outlined');
+        const isPaused = icon.textContent.trim() === 'play_arrow';
+        icon.textContent = isPaused ? 'pause' : 'play_arrow';
+        playBtn.setAttribute('aria-label', isPaused ? 'Пауза' : 'Воспроизвести');
+      });
+    }
+  </script>
+</body>
+</html>

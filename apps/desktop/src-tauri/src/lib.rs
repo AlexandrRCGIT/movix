@@ -1,21 +1,30 @@
+mod image_cache;
 mod player;
 mod providers;
+mod torrent;
 
+use image_cache::{decode_query_url, ImageCache, ImageCacheStats, DEFAULT_CACHE_LIMIT_BYTES};
 use movex_shared::{Episode, SearchFilter, StreamSource, TitleDetails, TitleSummary};
 use player::{PlayerController, PlayerStateDto};
-use providers::{anilibria::AniLibriaProvider, AnimeProvider};
+use providers::{
+    anilibria::{AniLibriaProvider, TorrentReleaseDto},
+    AnimeProvider,
+};
+use torrent::{TorrentCacheStats, TorrentManager, TorrentSessionDto};
 use std::ffi::c_void;
 use std::sync::{
     atomic::{AtomicIsize, Ordering},
     Arc,
 };
-use tauri::{State, WebviewWindow};
+use tauri::{http::Response, Manager, State, WebviewWindow};
 
 struct AppCoreState {
     provider: Arc<AniLibriaProvider>,
     http: reqwest::Client,
     player: Arc<PlayerController>,
     video_view_ptr: AtomicIsize,
+    image_cache: Arc<ImageCache>,
+    torrent: Arc<TorrentManager>,
 }
 
 #[tauri::command]
@@ -59,6 +68,94 @@ async fn get_stream_sources(
 }
 
 #[tauri::command]
+async fn kodik_search(
+    state: State<'_, AppCoreState>,
+    server_url: String,
+    title: Option<String>,
+    shikimori_id: Option<String>,
+    kinopoisk_id: Option<String>,
+    types: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let url = format!("{}/api/kodik/search", server_url.trim_end_matches('/'));
+    let mut query: Vec<(&str, String)> = Vec::new();
+    if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+        query.push(("title", t));
+    }
+    if let Some(id) = shikimori_id.filter(|s| !s.trim().is_empty()) {
+        query.push(("shikimori_id", id));
+    }
+    if let Some(kp) = kinopoisk_id.filter(|s| !s.trim().is_empty()) {
+        query.push(("kinopoisk_id", kp));
+    }
+    if let Some(tp) = types.filter(|s| !s.trim().is_empty()) {
+        query.push(("types", tp));
+    }
+
+    let resp = state
+        .http
+        .get(&url)
+        .query(&query)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach MoveX backend ({url}): {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("Backend HTTP {status}: {body}"));
+    }
+
+    resp.json().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn kodik_list(
+    state: State<'_, AppCoreState>,
+    server_url: String,
+    types: Option<String>,
+    limit: Option<u32>,
+    next: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let url = format!("{}/api/kodik/list", server_url.trim_end_matches('/'));
+    let mut query: Vec<(&str, String)> = Vec::new();
+    if let Some(tp) = types.filter(|s| !s.trim().is_empty()) {
+        query.push(("types", tp));
+    }
+    if let Some(l) = limit {
+        query.push(("limit", l.to_string()));
+    }
+    if let Some(n) = next.filter(|s| !s.trim().is_empty()) {
+        query.push(("next", n));
+    }
+
+    let resp = state
+        .http
+        .get(&url)
+        .query(&query)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach MoveX backend ({url}): {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("Backend HTTP {status}: {body}"));
+    }
+
+    resp.json().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn extract_kodik_streams(
+    state: State<'_, AppCoreState>,
+    embed_url: String,
+) -> Result<Vec<StreamSource>, String> {
+    providers::kodik::extract_m3u8_sources(&state.http, &embed_url).await
+}
+
+#[tauri::command]
 async fn check_server_health(
     state: State<'_, AppCoreState>,
     server_url: String,
@@ -81,52 +178,89 @@ mod macos_gl {
     use objc2::{msg_send, MainThreadMarker};
     use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSView, NSWindow, NSWindowOrderingMode};
     use objc2_foundation::NSRect;
+    use std::sync::atomic::{AtomicBool, AtomicI32};
+    use std::sync::{Condvar, Mutex, OnceLock};
 
-    #[link(name = "System", kind = "dylib")]
+    #[link(name = "OpenGL", kind = "framework")]
     extern "C" {
-        static _dispatch_main_q: c_void;
-        fn dispatch_async_f(
-            queue: *const c_void,
-            context: *mut c_void,
-            work: unsafe extern "C" fn(*mut c_void),
-        );
+        fn CGLLockContext(ctx: *mut c_void) -> i32;
+        fn CGLUnlockContext(ctx: *mut c_void) -> i32;
     }
 
-    struct MacGlHost {
-        view: *const AnyObject,
-        player: Arc<PlayerController>,
-    }
+    struct CglLockGuard(*mut c_void);
 
-    unsafe extern "C" fn on_mpv_update(ctx: *mut c_void) {
-        if !ctx.is_null() {
-            dispatch_async_f(&_dispatch_main_q, ctx, render_on_main_thread);
+    impl CglLockGuard {
+        unsafe fn lock(cgl_ctx: *mut c_void) -> Self {
+            if !cgl_ctx.is_null() {
+                CGLLockContext(cgl_ctx);
+            }
+            Self(cgl_ctx)
         }
     }
 
-    unsafe extern "C" fn render_on_main_thread(ctx: *mut c_void) {
+    impl Drop for CglLockGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CGLUnlockContext(self.0);
+                }
+            }
+        }
+    }
+
+    struct RenderShared {
+        player: Arc<PlayerController>,
+        gl_ctx: usize,
+        cgl_ctx: usize,
+        backing_w: AtomicI32,
+        backing_h: AtomicI32,
+        hidden: AtomicBool,
+        dirty: Mutex<bool>,
+        cv: Condvar,
+    }
+
+    static RENDER_SHARED: OnceLock<Arc<RenderShared>> = OnceLock::new();
+
+    unsafe extern "C" fn on_mpv_update(ctx: *mut c_void) {
         if ctx.is_null() {
             return;
         }
-        let host = &*(ctx as *const MacGlHost);
-        let view = host.view as *mut AnyObject;
-        let is_hidden: Bool = msg_send![view, isHidden];
-        if is_hidden.as_bool() {
+        let shared = &*(ctx as *const RenderShared);
+        if let Ok(mut dirty) = shared.dirty.lock() {
+            *dirty = true;
+            shared.cv.notify_one();
+        }
+    }
+
+    pub fn update_size_from_window(window: &WebviewWindow, ptr_store: &AtomicIsize) {
+        let Some(shared) = RENDER_SHARED.get().cloned() else {
+            return;
+        };
+        let existing = ptr_store.load(Ordering::SeqCst);
+        if existing == 0 {
             return;
         }
-        let gl_ctx: *mut AnyObject = msg_send![view, openGLContext];
-        if gl_ctx.is_null() {
-            return;
-        }
-        let _: () = msg_send![gl_ctx, makeCurrentContext];
-
-        let bounds: NSRect = msg_send![view, bounds];
-        let backing: NSRect = msg_send![view, convertRectToBacking: bounds];
-        let w = backing.size.width.round() as i32;
-        let h = backing.size.height.round() as i32;
-
-        if host.player.render_gl_frame(w, h) {
-            let _: () = msg_send![gl_ctx, flushBuffer];
-        }
+        let _ = window.with_webview(move |_| unsafe {
+            let view = existing as *mut AnyObject;
+            let bounds: NSRect = msg_send![view, bounds];
+            let backing: NSRect = msg_send![view, convertRectToBacking: bounds];
+            let w = backing.size.width.round() as i32;
+            let h = backing.size.height.round() as i32;
+            let prev_w = shared.backing_w.swap(w, Ordering::Release);
+            let prev_h = shared.backing_h.swap(h, Ordering::Release);
+            if prev_w != w || prev_h != h {
+                let gl_ctx = shared.gl_ctx as *mut AnyObject;
+                let cgl_ctx = shared.cgl_ctx as *mut c_void;
+                if !gl_ctx.is_null() {
+                    let _gl = CglLockGuard::lock(cgl_ctx);
+                    let _: () = msg_send![gl_ctx, update];
+                }
+                if let Ok(mut dirty) = shared.dirty.lock() {
+                    *dirty = true;
+                    shared.cv.notify_one();
+                }
+            }
+        });
     }
 
     pub fn ensure_video_view(
@@ -136,10 +270,14 @@ mod macos_gl {
     ) -> Result<(), String> {
         let existing = ptr_store.load(Ordering::SeqCst);
         if existing != 0 {
+            if let Some(shared) = RENDER_SHARED.get() {
+                shared.hidden.store(false, Ordering::Release);
+            }
             let _ = window.with_webview(move |_| unsafe {
                 let view = existing as *mut AnyObject;
                 let _: () = msg_send![view, setHidden: Bool::NO];
             });
+            update_size_from_window(window, ptr_store);
             return Ok(());
         }
 
@@ -166,7 +304,8 @@ mod macos_gl {
                         // NSOpenGLPFADoubleBuffer(5), NSOpenGLPFAAccelerated(73)
                         let attrs: [u32; 5] = [99, 0x3200, 5, 73, 0];
                         let pf_alloc: *mut AnyObject = msg_send![pf_cls, alloc];
-                        let pf: *mut AnyObject = msg_send![pf_alloc, initWithAttributes: attrs.as_ptr()];
+                        let pf: *mut AnyObject =
+                            msg_send![pf_alloc, initWithAttributes: attrs.as_ptr()];
                         if pf.is_null() {
                             return Err("Failed to create NSOpenGLPixelFormat".into());
                         }
@@ -180,7 +319,8 @@ mod macos_gl {
                             return Err("Failed to create NSOpenGLView".into());
                         }
 
-                        let _: () = msg_send![gl_view, setWantsBestResolutionOpenGLSurface: Bool::YES];
+                        let _: () =
+                            msg_send![gl_view, setWantsBestResolutionOpenGLSurface: Bool::YES];
                         let ns_gl_view = &*(gl_view as *const NSView);
                         ns_gl_view.setAutoresizingMask(
                             NSAutoresizingMaskOptions::ViewWidthSizable
@@ -197,17 +337,79 @@ mod macos_gl {
                         if gl_ctx.is_null() {
                             return Err("NSOpenGLView has no openGLContext".into());
                         }
-                        let _: () = msg_send![gl_ctx, makeCurrentContext];
-                        // NSOpenGLContextParameterSwapInterval = 222 (enable VSync)
+                        // Enable VSync on the OpenGL context
                         let swap_interval: i32 = 1;
-                        let _: () = msg_send![gl_ctx, setValues: &swap_interval as *const i32, forParameter: 222isize];
+                        let _: () = msg_send![
+                            gl_ctx,
+                            setValues: &swap_interval as *const i32,
+                            forParameter: 222isize
+                        ];
+                        // Ensure context is NOT current on the main thread
+                        let ctx_cls = AnyClass::get(c"NSOpenGLContext")
+                            .ok_or("NSOpenGLContext class not found")?;
+                        let _: () = msg_send![ctx_cls, clearCurrentContext];
+
+                        let backing: NSRect = msg_send![gl_view, convertRectToBacking: bounds];
+                        let init_w = backing.size.width.round() as i32;
+                        let init_h = backing.size.height.round() as i32;
 
                         player_clone.ensure_created()?;
-                        let host = Box::into_raw(Box::new(MacGlHost {
-                            view: gl_view,
+
+                        let cgl_ctx: *mut c_void = msg_send![gl_ctx, CGLContextObj];
+                        let shared = Arc::new(RenderShared {
                             player: Arc::clone(&player_clone),
-                        }));
-                        player_clone.init_gl_render(on_mpv_update, host as *mut c_void)?;
+                            gl_ctx: gl_ctx as usize,
+                            cgl_ctx: cgl_ctx as usize,
+                            backing_w: AtomicI32::new(init_w),
+                            backing_h: AtomicI32::new(init_h),
+                            hidden: AtomicBool::new(false),
+                            dirty: Mutex::new(false),
+                            cv: Condvar::new(),
+                        });
+                        let _ = RENDER_SHARED.set(Arc::clone(&shared));
+
+                        let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+                        let thread_shared = Arc::clone(&shared);
+                        let cb_ptr = Arc::as_ptr(&shared) as usize;
+
+                        std::thread::Builder::new()
+                            .name("movex-gl-render".into())
+                            .spawn(move || {
+                                let gl_ctx = thread_shared.gl_ctx as *mut AnyObject;
+                                let _: () = msg_send![gl_ctx, makeCurrentContext];
+                                let init_res = thread_shared
+                                    .player
+                                    .init_gl_render(on_mpv_update, cb_ptr as *mut c_void);
+                                let _ = init_tx.send(init_res);
+
+                                loop {
+                                    let mut dirty = thread_shared.dirty.lock().unwrap();
+                                    while !*dirty {
+                                        dirty = thread_shared.cv.wait(dirty).unwrap();
+                                    }
+                                    *dirty = false;
+                                    drop(dirty);
+
+                                    if thread_shared.hidden.load(Ordering::Acquire) {
+                                        continue;
+                                    }
+                                    let w = thread_shared.backing_w.load(Ordering::Acquire);
+                                    let h = thread_shared.backing_h.load(Ordering::Acquire);
+                                    if w > 0 && h > 0 {
+                                        let _gl = CglLockGuard::lock(
+                                            thread_shared.cgl_ctx as *mut c_void,
+                                        );
+                                        if thread_shared.player.render_gl_frame(w, h) {
+                                            let _: () = msg_send![gl_ctx, flushBuffer];
+                                        }
+                                    }
+                                }
+                            })
+                            .map_err(|e| format!("Failed to spawn GL render thread: {e}"))?;
+
+                        init_rx
+                            .recv()
+                            .map_err(|e| e.to_string())??;
 
                         Ok(gl_view as isize)
                     }
@@ -222,6 +424,9 @@ mod macos_gl {
     }
 
     pub fn hide_video_view(window: &WebviewWindow, ptr_store: &AtomicIsize) {
+        if let Some(shared) = RENDER_SHARED.get() {
+            shared.hidden.store(true, Ordering::Release);
+        }
         let existing = ptr_store.load(Ordering::SeqCst);
         if existing != 0 {
             let _ = window.with_webview(move |_| unsafe {
@@ -261,8 +466,12 @@ async fn player_set_pause(state: State<'_, AppCoreState>, paused: bool) -> Resul
 }
 
 #[tauri::command]
-async fn player_seek(state: State<'_, AppCoreState>, position_sec: f64) -> Result<(), String> {
-    state.player.seek(position_sec)
+async fn player_seek(
+    state: State<'_, AppCoreState>,
+    position_sec: f64,
+    keyframes: Option<bool>,
+) -> Result<(), String> {
+    state.player.seek(position_sec, keyframes.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -276,8 +485,29 @@ async fn player_set_speed(state: State<'_, AppCoreState>, speed: f64) -> Result<
 }
 
 #[tauri::command]
-async fn player_set_anime4k(state: State<'_, AppCoreState>, preset: String) -> Result<(), String> {
-    state.player.set_anime4k(&preset)
+async fn player_set_anime4k(
+    app: tauri::AppHandle,
+    state: State<'_, AppCoreState>,
+    preset: String,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let dev_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("shaders")
+        .join("anime4k");
+    let res_dir = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|p| p.join("resources").join("shaders").join("anime4k"));
+
+    let shader_dir = if dev_dir.exists() {
+        Some(dev_dir)
+    } else {
+        res_dir.filter(|p| p.exists())
+    };
+
+    state.player.set_anime4k(&preset, shader_dir.as_deref())
 }
 
 #[tauri::command]
@@ -294,22 +524,113 @@ async fn player_get_state(state: State<'_, AppCoreState>) -> Result<PlayerStateD
     Ok(state.player.get_state())
 }
 
+#[tauri::command]
+async fn get_title_torrents(
+    state: State<'_, AppCoreState>,
+    id: String,
+) -> Result<Vec<TorrentReleaseDto>, String> {
+    state.provider.get_torrents(&id).await
+}
+
+#[tauri::command]
+async fn torrent_open(
+    state: State<'_, AppCoreState>,
+    url: String,
+    fallback_magnet: Option<String>,
+) -> Result<TorrentSessionDto, String> {
+    state
+        .torrent
+        .open_torrent(&state.http, &url, fallback_magnet.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn get_torrent_cache_stats(state: State<'_, AppCoreState>) -> Result<TorrentCacheStats, String> {
+    Ok(state.torrent.cache_stats())
+}
+
+#[tauri::command]
+async fn clear_torrent_cache(state: State<'_, AppCoreState>) -> Result<(), String> {
+    state.torrent.clear_cache().await
+}
+
+#[tauri::command]
+async fn get_image_cache_stats(state: State<'_, AppCoreState>) -> Result<ImageCacheStats, String> {
+    Ok(state.image_cache.stats())
+}
+
+#[tauri::command]
+async fn clear_image_cache(state: State<'_, AppCoreState>) -> Result<(), String> {
+    state.image_cache.clear()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let http = reqwest::Client::new();
+    let cache_dir = dirs_cache_fallback();
+    let torrent_dir = cache_dir
+        .parent()
+        .unwrap_or(&cache_dir)
+        .join("torrents");
+    let image_cache = Arc::new(ImageCache::new(
+        cache_dir,
+        DEFAULT_CACHE_LIMIT_BYTES,
+        http.clone(),
+    ));
+    let protocol_cache = Arc::clone(&image_cache);
+
     let core_state = AppCoreState {
         provider: Arc::new(AniLibriaProvider::new()),
-        http: reqwest::Client::new(),
+        http,
         player: Arc::new(PlayerController::new()),
         video_view_ptr: AtomicIsize::new(0),
+        image_cache,
+        torrent: Arc::new(TorrentManager::new(torrent_dir)),
     };
 
     tauri::Builder::default()
         .manage(core_state)
+        .register_asynchronous_uri_scheme_protocol("imgcache", move |_ctx, request, responder| {
+            let cache = Arc::clone(&protocol_cache);
+            let uri = request.uri().to_string();
+            tauri::async_runtime::spawn(async move {
+                let Some(target_url) = decode_query_url(&uri) else {
+                    let resp = Response::builder()
+                        .status(400)
+                        .body(b"Missing url param".to_vec())
+                        .unwrap();
+                    responder.respond(resp);
+                    return;
+                };
+
+                match cache.get_or_fetch(&target_url).await {
+                    Ok((bytes, mime)) => {
+                        let resp = Response::builder()
+                            .status(200)
+                            .header("Content-Type", mime)
+                            .header("Cache-Control", "public, max-age=31536000, immutable")
+                            .body(bytes)
+                            .unwrap();
+                        responder.respond(resp);
+                    }
+                    Err(err) => {
+                        let resp = Response::builder()
+                            .status(502)
+                            .body(err.into_bytes())
+                            .unwrap();
+                        responder.respond(resp);
+                    }
+                }
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             search_anime,
             get_title_details,
             get_episodes,
             get_stream_sources,
+            kodik_search,
+            kodik_list,
+            extract_kodik_streams,
             check_server_health,
             player_load,
             player_toggle_pause,
@@ -320,7 +641,48 @@ pub fn run() {
             player_set_anime4k,
             player_stop,
             player_get_state,
+            get_image_cache_stats,
+            clear_image_cache,
+            get_title_torrents,
+            torrent_open,
+            get_torrent_cache_stats,
+            clear_torrent_cache,
         ])
+        .setup(|app| {
+            // Ensure app_cache_dir exists for consistency
+            if let Ok(dir) = app.path().app_cache_dir() {
+                let _ = std::fs::create_dir_all(dir.join("images"));
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::Resized(_) = event {
+                if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                    let state = window.state::<AppCoreState>();
+                    macos_gl::update_size_from_window(&wv, &state.video_view_ptr);
+                }
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+fn dirs_cache_fallback() -> std::path::PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return std::path::PathBuf::from(home)
+            .join("Library")
+            .join("Caches")
+            .join("app.movex.desktop")
+            .join("images");
+    }
+    #[cfg(target_os = "windows")]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        return std::path::PathBuf::from(local)
+            .join("app.movex.desktop")
+            .join("cache")
+            .join("images");
+    }
+    std::env::temp_dir().join("movex-image-cache")
 }
