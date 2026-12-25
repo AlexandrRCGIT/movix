@@ -134,9 +134,9 @@ async fn handle_ws(
             };
 
             match client_msg {
-                ClientWsMessage::Play { position_sec }
-                | ClientWsMessage::Pause { position_sec }
-                | ClientWsMessage::Seek { position_sec }
+                ClientWsMessage::Play { .. }
+                | ClientWsMessage::Pause { .. }
+                | ClientWsMessage::Seek { .. }
                 | ClientWsMessage::ChangeEpisode { .. } => {
                     if !is_host {
                         let _ = room.tx.send(ServerWsMessage::Error {

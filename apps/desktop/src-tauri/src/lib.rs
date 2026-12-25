@@ -4,17 +4,16 @@ mod providers;
 use movex_shared::{Episode, SearchFilter, StreamSource, TitleDetails, TitleSummary};
 use player::{PlayerController, PlayerStateDto};
 use providers::{anilibria::AniLibriaProvider, AnimeProvider};
-use std::ffi::c_void;
-use std::sync::{
-    atomic::{AtomicIsize, Ordering},
-    Arc,
-};
+#[cfg(target_os = "macos")]
+use std::{ffi::c_void, sync::atomic::{AtomicIsize, Ordering}};
+use std::sync::Arc;
 use tauri::{State, WebviewWindow};
 
 struct AppCoreState {
     provider: Arc<AniLibriaProvider>,
     http: reqwest::Client,
     player: Arc<PlayerController>,
+    #[cfg(target_os = "macos")]
     video_view_ptr: AtomicIsize,
 }
 
@@ -202,7 +201,7 @@ mod macos_gl {
                         let swap_interval: i32 = 1;
                         let _: () = msg_send![gl_ctx, setValues: &swap_interval as *const i32, forParameter: 222isize];
 
-                        player_clone.ensure_created()?;
+                        player_clone.ensure_created(None)?;
                         let host = Box::into_raw(Box::new(MacGlHost {
                             view: gl_view,
                             player: Arc::clone(&player_clone),
@@ -241,10 +240,16 @@ async fn player_load(
     #[cfg(target_os = "macos")]
     macos_gl::ensure_video_view(&window, &state.video_view_ptr, &state.player)?;
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        state.player.ensure_created(Some(hwnd.0 as isize))?;
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = window;
-        state.player.ensure_created()?;
+        state.player.ensure_created(None)?;
     }
 
     state.player.load_url(&url)
@@ -300,6 +305,7 @@ pub fn run() {
         provider: Arc::new(AniLibriaProvider::new()),
         http: reqwest::Client::new(),
         player: Arc::new(PlayerController::new()),
+        #[cfg(target_os = "macos")]
         video_view_ptr: AtomicIsize::new(0),
     };
 
