@@ -1,4 +1,5 @@
 pub mod anilibria;
+pub mod kodik;
 
 use async_trait::async_trait;
 use movex_shared::{Episode, SearchFilter, StreamSource, TitleDetails, TitleSummary};

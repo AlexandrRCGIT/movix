@@ -5,7 +5,7 @@ mod routes;
 mod state;
 
 use axum::{
-    routing::{delete, get, post, put},
+    routing::{delete, get, post},
     Json, Router,
 };
 use dashmap::DashMap;
@@ -41,11 +41,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_state = AppState {
         db,
         config: config.clone(),
+        http: reqwest::Client::new(),
         rooms: Arc::new(DashMap::new()),
     };
 
     let app = Router::new()
         .route("/health", get(|| async { Json(serde_json::json!({ "status": "ok" })) }))
+        .route("/api/kodik/search", get(routes::kodik::search))
+        .route("/api/kodik/list", get(routes::kodik::list))
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/refresh", post(auth::refresh))

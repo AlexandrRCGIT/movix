@@ -27,6 +27,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all"
+    "targets": "all",
+    "resources": ["resources/shaders/anime4k/*"]
   }
 }

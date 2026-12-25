@@ -29,6 +29,7 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-movex}:${POSTGRES_PASSWORD:-movex}@postgres:5432/${POSTGRES_DB:-movex}
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-in-production}
+      KODIK_API_TOKEN: ${KODIK_API_TOKEN:-}
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: 8080
       RUST_LOG: ${RUST_LOG:-movex_server=debug,tower_http=info}

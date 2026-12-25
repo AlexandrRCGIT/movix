@@ -16,6 +16,7 @@ export interface TitleDetails {
   description: string | null;
   age_rating: string | null;
   type_label: string | null;
+  shikimori_id?: string | null;
 }
 
 export interface SkipTimestamps {
@@ -32,6 +33,86 @@ export interface Episode {
   preview_url: string | null;
   duration_sec: number | null;
   skips: SkipTimestamps | null;
+  kodik_embed_url?: string | null;
+  stream_url?: string | null;
+}
+
+export interface TorrentRelease {
+  id: number;
+  label: string;
+  magnet: string;
+  size: number;
+  seeders: number;
+  quality: string;
+  codec: string;
+  description: string | null;
+}
+
+export interface TorrentFile {
+  file_idx: number;
+  name: string;
+  length: number;
+  stream_url: string;
+}
+
+export interface TorrentSession {
+  torrent_id: number;
+  name: string;
+  files: TorrentFile[];
+}
+
+export interface KodikTranslation {
+  id: number;
+  title: string;
+  type: "voice" | "subtitles" | string;
+}
+
+export interface KodikEpisodeData {
+  link: string;
+  title?: string;
+  screenshots?: string[];
+}
+
+export interface KodikSeason {
+  link: string;
+  episodes?: Record<string, string | KodikEpisodeData>;
+}
+
+export interface KodikMaterialData {
+  title?: string;
+  title_en?: string;
+  description?: string;
+  poster_url?: string;
+  year?: number;
+  all_genres?: string[];
+  genres?: string[];
+  kinopoisk_rating?: number;
+  imdb_rating?: number;
+  rating_mpaa?: string;
+}
+
+export interface KodikResult {
+  id: string;
+  type: string;
+  link: string;
+  title: string;
+  title_orig?: string;
+  year?: number;
+  kinopoisk_id?: string;
+  imdb_id?: string;
+  quality?: string;
+  translation: KodikTranslation;
+  seasons?: Record<string, KodikSeason>;
+  screenshots?: string[];
+  material_data?: KodikMaterialData;
+  episodes_count?: number;
+  last_season?: number;
+  last_episode?: number;
+}
+
+export interface KodikSearchResponse {
+  results?: KodikResult[];
+  next_page?: string | null;
 }
 
 export interface StreamSource {
