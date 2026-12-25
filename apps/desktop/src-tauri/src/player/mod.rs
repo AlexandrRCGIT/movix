@@ -243,6 +243,7 @@ impl MpvRaw {
             } else {
                 raw.set_opt("hwdec", "auto-safe");
             }
+            raw.set_opt("fbo-format", "rgba8");
             raw.set_opt("keep-open", "yes");
             raw.set_opt("osc", "no");
             raw.set_opt("input-default-bindings", "no");
@@ -442,12 +443,14 @@ impl MpvRaw {
 
 pub struct PlayerController {
     mpv: Mutex<Option<MpvRaw>>,
+    render_lock: Mutex<()>,
 }
 
 impl PlayerController {
     pub fn new() -> Self {
         Self {
             mpv: Mutex::new(None),
+            render_lock: Mutex::new(()),
         }
     }
 
@@ -471,6 +474,7 @@ impl PlayerController {
     }
 
     pub unsafe fn render_gl_frame(&self, width: i32, height: i32) -> bool {
+        let _rl = self.render_lock.lock();
         if let Ok(guard) = self.mpv.lock() {
             if let Some(mpv) = guard.as_ref() {
                 return mpv.render_gl_frame(width, height);
@@ -502,10 +506,15 @@ impl PlayerController {
         Ok(())
     }
 
-    pub fn seek(&self, position_sec: f64) -> Result<(), String> {
+    pub fn seek(&self, position_sec: f64, keyframes: bool) -> Result<(), String> {
         let guard = self.mpv.lock().map_err(|e| e.to_string())?;
         let mpv = guard.as_ref().ok_or("Player not initialized")?;
-        mpv.command(&["seek", &position_sec.to_string(), "absolute"])
+        let mode = if keyframes {
+            "absolute+keyframes"
+        } else {
+            "absolute"
+        };
+        mpv.command(&["seek", &position_sec.to_string(), mode])
     }
 
     pub fn set_volume(&self, volume: f64) -> Result<(), String> {
@@ -522,23 +531,105 @@ impl PlayerController {
         Ok(())
     }
 
-    pub fn set_anime4k(&self, preset: &str) -> Result<(), String> {
+    pub fn set_anime4k(&self, preset: &str, shader_dir: Option<&std::path::Path>) -> Result<(), String> {
         let guard = self.mpv.lock().map_err(|e| e.to_string())?;
         let mpv = guard.as_ref().ok_or("Player not initialized")?;
-        match preset {
-            "off" => {
-                mpv.set_str("scale", "bilinear");
-                mpv.set_str("glsl-shaders", "");
-            }
-            "hq" => {
-                mpv.set_str("scale", "ewa_lanczossharp");
-                mpv.set_str("cscale", "ewa_lanczossharp");
-                mpv.set_str("dscale", "mitchell");
-            }
-            _ => {
-                mpv.set_str("scale", "spline36");
-            }
+
+        if preset == "off" {
+            mpv.set_str("glsl-shaders", "");
+            mpv.set_str("scale", "bilinear");
+            mpv.set_str("cscale", "bilinear");
+            return Ok(());
         }
+
+        let files: &[&str] = match preset {
+            "mode_a_fast" => &[
+                "Anime4K_Clamp_Highlights.glsl",
+                "Anime4K_Restore_CNN_M.glsl",
+                "Anime4K_Upscale_CNN_x2_M.glsl",
+                "Anime4K_AutoDownscalePre_x2.glsl",
+                "Anime4K_AutoDownscalePre_x4.glsl",
+                "Anime4K_Upscale_CNN_x2_S.glsl",
+            ],
+            "mode_b_fast" => &[
+                "Anime4K_Clamp_Highlights.glsl",
+                "Anime4K_Restore_CNN_Soft_M.glsl",
+                "Anime4K_Upscale_CNN_x2_M.glsl",
+                "Anime4K_AutoDownscalePre_x2.glsl",
+                "Anime4K_AutoDownscalePre_x4.glsl",
+                "Anime4K_Upscale_CNN_x2_S.glsl",
+            ],
+            "mode_a_hq" | "hq" => {
+                if cfg!(target_os = "macos") {
+                    &[
+                        "Anime4K_Clamp_Highlights.glsl",
+                        "Anime4K_Restore_CNN_L.glsl",
+                        "Anime4K_Upscale_CNN_x2_L.glsl",
+                        "Anime4K_AutoDownscalePre_x2.glsl",
+                        "Anime4K_AutoDownscalePre_x4.glsl",
+                        "Anime4K_Upscale_CNN_x2_S.glsl",
+                    ]
+                } else {
+                    &[
+                        "Anime4K_Clamp_Highlights.glsl",
+                        "Anime4K_Restore_CNN_VL.glsl",
+                        "Anime4K_Upscale_CNN_x2_VL.glsl",
+                        "Anime4K_Restore_CNN_M.glsl",
+                        "Anime4K_AutoDownscalePre_x2.glsl",
+                        "Anime4K_AutoDownscalePre_x4.glsl",
+                        "Anime4K_Upscale_CNN_x2_M.glsl",
+                    ]
+                }
+            }
+            "mode_c_hq" => {
+                if cfg!(target_os = "macos") {
+                    &[
+                        "Anime4K_Clamp_Highlights.glsl",
+                        "Anime4K_Upscale_Denoise_CNN_x2_L.glsl",
+                        "Anime4K_AutoDownscalePre_x2.glsl",
+                        "Anime4K_AutoDownscalePre_x4.glsl",
+                        "Anime4K_Restore_CNN_S.glsl",
+                        "Anime4K_Upscale_CNN_x2_S.glsl",
+                    ]
+                } else {
+                    &[
+                        "Anime4K_Clamp_Highlights.glsl",
+                        "Anime4K_Upscale_Denoise_CNN_x2_VL.glsl",
+                        "Anime4K_AutoDownscalePre_x2.glsl",
+                        "Anime4K_AutoDownscalePre_x4.glsl",
+                        "Anime4K_Restore_CNN_M.glsl",
+                        "Anime4K_Upscale_CNN_x2_M.glsl",
+                    ]
+                }
+            }
+            _ => &[],
+        };
+
+        if cfg!(target_os = "macos") {
+            mpv.set_str("scale", "spline36");
+            mpv.set_str("cscale", "spline36");
+        } else {
+            mpv.set_str("scale", "ewa_lanczossharp");
+            mpv.set_str("cscale", "ewa_lanczossharp");
+        }
+        mpv.set_str("dscale", "mitchell");
+
+        let Some(dir) = shader_dir else {
+            return Err("Anime4K shader directory not found".into());
+        };
+
+        let mut paths = Vec::with_capacity(files.len());
+        for f in files {
+            let full = dir.join(f);
+            if !full.exists() {
+                return Err(format!("Missing Anime4K shader: {}", full.display()));
+            }
+            paths.push(full.to_string_lossy().to_string());
+        }
+
+        let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+        let joined = paths.join(sep);
+        mpv.set_str("glsl-shaders", &joined);
         Ok(())
     }
 

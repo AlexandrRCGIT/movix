@@ -3,7 +3,19 @@ use movex_shared::{
     Episode, SearchFilter, SkipTimestamps, StreamKind, StreamSource, TitleDetails, TitleSummary,
 };
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TorrentReleaseDto {
+    pub id: u64,
+    pub label: String,
+    pub magnet: String,
+    pub size: u64,
+    pub seeders: u32,
+    pub quality: String,
+    pub codec: String,
+    pub description: Option<String>,
+}
 
 use super::AnimeProvider;
 
@@ -112,6 +124,7 @@ impl AnimeProvider for AniLibriaProvider {
         let description = r.description.clone();
         let age_rating = r.age_rating.as_ref().and_then(|a| a.label.clone());
         let type_label = r.release_type.as_ref().and_then(|t| t.description.clone());
+        let shikimori_id = r.shikimori.as_ref().and_then(|s| s.id).map(|id| id.to_string());
         let mut summary = Self::map_summary(r);
         if summary.episodes_count.is_none() {
             summary.episodes_count = None;
@@ -122,6 +135,7 @@ impl AnimeProvider for AniLibriaProvider {
             description,
             age_rating,
             type_label,
+            shikimori_id,
         })
     }
 
@@ -212,6 +226,39 @@ impl AnimeProvider for AniLibriaProvider {
     }
 }
 
+impl AniLibriaProvider {
+    pub async fn get_torrents(&self, title_id: &str) -> Result<Vec<TorrentReleaseDto>, String> {
+        let url = format!("{API_BASE}/anime/releases/{title_id}");
+        let r: ApiRelease = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let torrents = r
+            .torrents
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| TorrentReleaseDto {
+                id: t.id,
+                label: t.label.unwrap_or_else(|| "Torrent".into()),
+                magnet: t.magnet,
+                size: t.size.unwrap_or(0),
+                seeders: t.seeders.unwrap_or(0),
+                quality: t.quality.and_then(|q| q.value).unwrap_or_default(),
+                codec: t.codec.and_then(|c| c.label).unwrap_or_default(),
+                description: t.description,
+            })
+            .collect();
+
+        Ok(torrents)
+    }
+}
+
 fn urlencoding_simple(input: &str) -> String {
     input
         .bytes()
@@ -236,10 +283,29 @@ struct ApiRelease {
     poster: Option<ApiPoster>,
     is_ongoing: Option<bool>,
     age_rating: Option<ApiAgeRating>,
+    shikimori: Option<ApiShikimori>,
     description: Option<String>,
     episodes_total: Option<u32>,
     genres: Option<Vec<ApiGenre>>,
     episodes: Option<Vec<ApiEpisode>>,
+    torrents: Option<Vec<ApiTorrent>>,
+}
+
+#[derive(Deserialize)]
+struct ApiTorrent {
+    id: u64,
+    label: Option<String>,
+    magnet: String,
+    size: Option<u64>,
+    seeders: Option<u32>,
+    quality: Option<ApiValueDesc>,
+    codec: Option<ApiCodec>,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiCodec {
+    label: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -257,6 +323,11 @@ struct ApiValueDesc {
 #[derive(Deserialize)]
 struct ApiAgeRating {
     label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiShikimori {
+    id: Option<u64>,
 }
 
 #[derive(Deserialize)]

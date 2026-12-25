@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="ru" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Избранное — Kadr</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../tailwind.config.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; } [hidden] { display: none !important; }</style>
+</head>
+<body class="bg-dark-surface text-dark-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col bg-dark-surface">
+
+    <!-- Shared macOS / Apple TV+ Translucent Vibrancy Toolbar -->
+    <header class="sticky top-0 z-40 h-14 bg-dark-surface-container-lowest/80 backdrop-blur-2xl border-b border-dark-outline-variant/60 px-page-margin flex items-center justify-between gap-gutter-lg">
+      <!-- Left: Native macOS Traffic Lights & Kadr Brand -->
+      <div class="flex items-center gap-gutter-lg shrink-0">
+        <div class="flex items-center gap-gutter-sm" aria-hidden="true">
+          <span class="w-3 h-3 rounded-full bg-dark-error"></span>
+          <span class="w-3 h-3 rounded-full bg-accent-rating"></span>
+          <span class="w-3 h-3 rounded-full bg-accent-watched"></span>
+        </div>
+        <a href="#catalog" class="flex items-center gap-gutter-sm pl-gutter-xs">
+          <span class="w-7 h-7 rounded-sm bg-dark-primary text-dark-on-primary flex items-center justify-center">
+            <span class="material-symbols-outlined text-title-lg" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">movie_filter</span>
+          </span>
+          <span class="font-headline text-title-lg text-dark-on-surface tracking-tight" data-design-text-token="title-lg">Kadr</span>
+        </a>
+      </div>
+
+      <!-- Center: Apple Segmented Pill Navigation -->
+      <nav aria-label="Разделы приложения" class="flex items-center">
+        <div
+          data-component-id="tabs-with-icon"
+          data-component-type="tabs"
+          data-component-variant="with-icon"
+        >
+          <div role="tablist" aria-label="Разделы приложения" class="inline-flex items-center gap-gutter-xs p-gutter-xs rounded-full bg-dark-surface-container-low/80 border border-dark-outline-variant/60">
+            <button
+              role="tab"
+              id="nav-catalog"
+              aria-selected="false"
+              tabindex="-1"
+              class="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-xs rounded-full text-dark-on-surface-variant hover:text-dark-on-surface hover:bg-dark-surface-container/60 transition-colors duration-state-change"
+            >
+              <span class="material-symbols-outlined text-body-lg" aria-hidden="true">grid_view</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Каталог</span>
+            </button>
+            <button
+              role="tab"
+              id="nav-favorites"
+              aria-selected="true"
+              tabindex="0"
+              class="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-xs rounded-full bg-dark-surface-container-high text-dark-on-surface transition-colors duration-state-change"
+            >
+              <span class="material-symbols-outlined text-body-lg" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">bookmark</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Избранное</span>
+            </button>
+            <button
+              role="tab"
+              id="nav-watched"
+              aria-selected="false"
+              tabindex="-1"
+              class="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-xs rounded-full text-dark-on-surface-variant hover:text-dark-on-surface hover:bg-dark-surface-container/60 transition-colors duration-state-change"
+            >
+              <span class="material-symbols-outlined text-body-lg" aria-hidden="true">history</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Просмотренное</span>
+            </button>
+            <button
+              role="tab"
+              id="nav-rooms"
+              aria-selected="false"
+              tabindex="-1"
+              class="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-xs rounded-full text-dark-on-surface-variant hover:text-dark-on-surface hover:bg-dark-surface-container/60 transition-colors duration-state-change"
+            >
+              <span class="material-symbols-outlined text-body-lg" aria-hidden="true">group</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Комнаты</span>
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      <!-- Right: Pill Search, Settings & Profile -->
+      <div class="flex items-center gap-gutter-sm shrink-0">
+        <form
+          data-component-id="searchbar-standard"
+          data-component-type="searchbar"
+          data-component-variant="standard"
+          role="search"
+          class="relative flex items-center w-60 bg-dark-surface-container-low/90 border border-dark-outline-variant/60 rounded-full px-gutter-md py-gutter-xs focus-within:border-dark-tertiary focus-within:bg-dark-surface-container transition-colors duration-state-change ease-state-change"
+        >
+          <span class="material-symbols-outlined text-body-lg text-dark-on-surface-variant mr-gutter-sm" aria-hidden="true">search</span>
+          <input
+            id="global-search"
+            type="search"
+            aria-label="Поиск тайтлов"
+            placeholder="Поиск по каталогу"
+            class="w-full bg-transparent border-0 p-0 text-body-md text-dark-on-surface placeholder:text-dark-on-surface-variant focus:ring-0"
+          />
+          <kbd class="ml-gutter-sm px-gutter-xs py-0.5 rounded-sm bg-dark-surface-container text-dark-on-surface-variant font-mono text-mono-sm">⌘K</kbd>
+        </form>
+
+        <button
+          data-component-id="button-icon"
+          data-component-type="button"
+          data-component-variant="icon"
+          type="button"
+          aria-label="Настройки приложения"
+          class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-dark-surface-container-low border border-dark-outline-variant/60 text-dark-on-surface hover:bg-dark-surface-container transition-colors duration-state-change"
+        >
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">settings</span>
+        </button>
+
+        <button
+          type="button"
+          aria-label="Профиль пользователя Арсений"
+          class="inline-flex items-center gap-gutter-sm pl-gutter-xs pr-gutter-md py-gutter-xs rounded-full bg-dark-surface-container-low border border-dark-outline-variant/60 hover:bg-dark-surface-container transition-colors duration-state-change"
+        >
+          <img src="../../images/avatar_user.jpg" alt="Аватар Арсения" class="w-6 h-6 rounded-full object-cover" />
+          <span class="font-label text-label-md text-dark-on-surface" data-design-text-token="label-md">Арсений</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-page-margin py-gutter-xl space-y-section">
+
+      <!-- Page Header & Status Filters -->
+      <section aria-labelledby="favorites-heading" class="space-y-gutter-lg">
+        <div class="flex flex-wrap items-center justify-between gap-gutter-md pb-gutter-md border-b border-dark-outline-variant/60">
+          <div class="flex items-baseline gap-gutter-md">
+            <h1 id="favorites-heading" class="font-headline text-headline-lg text-dark-on-surface" data-design-text-token="headline-lg">Избранное</h1>
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-sm">18 тайтлов в библиотеке</span>
+          </div>
+
+          <!-- Controls: Status Filter Pills, Sort & View Mode -->
+          <div class="flex flex-wrap items-center gap-gutter-sm">
+            <div class="flex items-center gap-gutter-xs" role="group" aria-label="Статус просмотра">
+              <button
+                type="button"
+                aria-pressed="true"
+                class="fav-status-btn inline-flex items-center px-gutter-md py-gutter-xs rounded-full bg-dark-primary text-dark-on-primary transition-colors duration-state-change"
+              >
+                <span class="font-label text-label-md" data-design-text-token="label-md">Все (18)</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed="false"
+                class="fav-status-btn inline-flex items-center px-gutter-md py-gutter-xs rounded-full bg-dark-surface-container-low border border-dark-outline-variant/60 text-dark-on-surface hover:bg-dark-surface-container transition-colors duration-state-change"
+              >
+                <span class="font-label text-label-md" data-design-text-token="label-md">Смотрю (4)</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed="false"
+                class="fav-status-btn inline-flex items-center px-gutter-md py-gutter-xs rounded-full bg-dark-surface-container-low border border-dark-outline-variant/60 text-dark-on-surface hover:bg-dark-surface-container transition-colors duration-state-change"
+              >
+                <span class="font-label text-label-md" data-design-text-token="label-md">В планах (9)</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed="false"
+                class="fav-status-btn inline-flex items-center px-gutter-md py-gutter-xs rounded-full bg-dark-surface-container-low border border-dark-outline-variant/60 text-dark-on-surface hover:bg-dark-surface-container transition-colors duration-state-change"
+              >
+                <span class="font-label text-label-md" data-design-text-token="label-md">Завершено (5)</span>
+              </button>
+            </div>
+
+            <div class="h-5 w-px bg-dark-outline-variant/60 mx-gutter-xs" aria-hidden="true"></div>
+
+            <select aria-label="Сортировка избранного" class="rounded-sm bg-dark-surface-container-low border border-dark-outline-variant/60 text-body-md text-dark-on-surface px-gutter-md py-gutter-xs focus:border-dark-tertiary focus:ring-0">
+              <option>По дате добавления</option>
+              <option>По рейтингу</option>
+              <option>По обновлениям серий</option>
+              <option>По названию</option>
+            </select>
+
+            <div class="inline-flex items-center rounded-sm bg-dark-surface-container-low border border-dark-outline-variant/60 p-0.5">
+              <button type="button" aria-label="Сетка постеров" aria-pressed="true" class="p-gutter-xs rounded-sm bg-dark-surface-container-high text-dark-on-surface">
+                <span class="material-symbols-outlined text-body-lg" aria-hidden="true">grid_view</span>
+              </button>
+              <button type="button" aria-label="Компактный список" aria-pressed="false" class="p-gutter-xs rounded-sm text-dark-on-surface-variant hover:text-dark-on-surface">
+                <span class="material-symbols-outlined text-body-lg" aria-hidden="true">view_list</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- New Episodes in Favorites Highlight (2-col Apple TV+ Up Next) -->
+        <div class="space-y-gutter-md">
+          <div class="flex items-center justify-between">
+            <h2 class="font-headline text-title-lg text-dark-on-surface" data-design-text-token="title-lg">Вышли новые серии</h2>
+            <span class="px-gutter-sm py-0.5 rounded-full bg-dark-secondary-container text-dark-on-secondary-container font-label text-label-sm tabular-nums" data-design-text-token="label-sm">2 обновления сегодня</span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-gutter-xl">
+            <article class="group flex items-center gap-gutter-lg p-gutter-md rounded bg-dark-surface-container-low/80 border border-dark-outline-variant/60 hover:bg-dark-surface-container transition-colors duration-state-change">
+              <div class="relative w-44 aspect-video rounded-sm overflow-hidden bg-dark-surface-container shrink-0 ring-1 ring-dark-outline-variant/60">
+                <img src="../../images/scene_player_frame.jpg" alt="Кадр новой серии Фрирен" class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-surface-enter" />
+                <div class="absolute inset-0 bg-dark-surface/25 flex items-center justify-center">
+                  <span class="w-9 h-9 rounded-full bg-dark-primary text-dark-on-primary flex items-center justify-center shadow-lg">
+                    <span class="material-symbols-outlined text-headline-md" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">play_arrow</span>
+                  </span>
+                </div>
+                <span class="absolute top-2 left-2 px-gutter-sm py-0.5 rounded-full bg-dark-secondary-container text-dark-on-secondary-container font-label text-label-sm" data-design-text-token="label-sm">Новая серия</span>
+              </div>
+              <div class="min-w-0 flex-1 space-y-gutter-xs">
+                <h3 class="font-title text-title-lg text-dark-on-surface truncate" data-design-text-token="title-lg">Провожающая в последний путь Фрирен</h3>
+                <p class="text-body-md text-dark-on-surface-variant" data-design-text-token="body-md">Серия 28 • Финал сезона (AniLibria)</p>
+                <p class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-sm">Ваш прогресс: 5 из 28 • 24 мин</p>
+              </div>
+              <button type="button" class="px-gutter-lg py-gutter-sm rounded bg-dark-primary text-dark-on-primary font-label text-label-md hover:opacity-90 transition-opacity shrink-0" data-design-text-token="label-md">
+                Смотреть
+              </button>
+            </article>
+
+            <article class="group flex items-center gap-gutter-lg p-gutter-md rounded bg-dark-surface-container-low/80 border border-dark-outline-variant/60 hover:bg-dark-surface-container transition-colors duration-state-change">
+              <div class="relative w-44 aspect-video rounded-sm overflow-hidden bg-dark-surface-container shrink-0 ring-1 ring-dark-outline-variant/60">
+                <img src="../../images/poster_severance.jpg" alt="Кадр новой серии Разделение" class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-surface-enter" />
+                <div class="absolute inset-0 bg-dark-surface/25 flex items-center justify-center">
+                  <span class="w-9 h-9 rounded-full bg-dark-primary text-dark-on-primary flex items-center justify-center shadow-lg">
+                    <span class="material-symbols-outlined text-headline-md" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">play_arrow</span>
+                  </span>
+                </div>
+                <span class="absolute top-2 left-2 px-gutter-sm py-0.5 rounded-full bg-dark-secondary-container text-dark-on-secondary-container font-label text-label-sm" data-design-text-token="label-sm">Новая серия</span>
+              </div>
+              <div class="min-w-0 flex-1 space-y-gutter-xs">
+                <h3 class="font-title text-title-lg text-dark-on-surface truncate" data-design-text-token="title-lg">Разделение (Severance)</h3>
+                <p class="text-body-md text-dark-on-surface-variant" data-design-text-token="body-md">Сезон 2 • Серия 4 (Дубляж)</p>
+                <p class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-sm">Ваш прогресс: 3 из 10 • 49 мин</p>
+              </div>
+              <button type="button" class="px-gutter-lg py-gutter-sm rounded bg-dark-primary text-dark-on-primary font-label text-label-md hover:opacity-90 transition-opacity shrink-0" data-design-text-token="label-md">
+                Смотреть
+              </button>
+            </article>
+          </div>
+        </div>
+
+        <!-- 5-Column Borderless Favorites Poster Grid -->
+        <div class="grid grid-cols-5 gap-x-gutter-xl gap-y-gutter-xl items-start pt-gutter-sm">
+
+          <!-- Fav 1 -->
+          <a href="#title-frieren" class="group flex flex-col focus-visible:outline-none">
+            <div class="relative aspect-[2/3] w-full rounded bg-dark-surface-container-low overflow-hidden ring-1 ring-dark-outline-variant/60 group-hover:ring-dark-primary/60 mb-gutter-sm transition-all duration-state-change">
+              <img src="../../images/poster_frieren.jpg" alt="Постер Провожающая в последний путь Фрирен" class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-surface-enter" />
+              <span class="absolute top-2.5 left-2.5 px-gutter-sm py-0.5 rounded-sm bg-dark-surface/80 backdrop-blur-md text-accent-rating font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">★ 9.1</span>
+              <span class="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-dark-surface/80 backdrop-blur-md text-dark-tertiary flex items-center justify-center">
+                <span class="material-symbols-outlined text-body-lg" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">bookmark</span>
+              </span>
+              <div class="absolute bottom-0 inset-x-0 h-1 bg-dark-surface-container-highest">
+                <div class="h-full w-1/4 bg-dark-primary"></div>
+              </div>
+            </div>
+            <header class="space-y-gutter-xs px-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface group-hover:text-dark-primary line-clamp-2" data-design-text-token="title-md">Провожающая в последний путь Фрирен</h3>
+              <p class="text-body-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="body-sm">Смотрю • 5 / 28 сер.</p>
+            </header>
+          </a>
+
+          <!-- Fav 2 -->
+          <a href="#title-severance" class="group flex flex-col focus-visible:outline-none">
+            <div class="relative aspect-[2/3] w-full rounded bg-dark-surface-container-low overflow-hidden ring-1 ring-dark-outline-variant/60 group-hover:ring-dark-primary/60 mb-gutter-sm transition-all duration-state-change">
+              <img src="../../images/poster_severance.jpg" alt="Постер Разделение" class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-surface-enter" />
+              <span class="absolute top-2.5 left-2.5 px-gutter-sm py-0.5 rounded-sm bg-dark-surface/80 backdrop-blur-md text-accent-rating font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">★ 8.8</span>
+              <span class="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-dark-surface/80 backdrop-blur-md text-dark-tertiary flex items-center justify-center">
+                <span class="material-symbols-outlined text-body-lg" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">bookmark</span>
+              </span>
+              <div class="absolute bottom-0 inset-x-0 h-1 bg-dark-surface-container-highest">
+                <div class="h-full w-4/5 bg-dark-primary"></div>
+              </div>
+            </div>
+            <header class="space-y-gutter-xs px-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface group-hover:text-dark-primary line-clamp-2" data-design-text-token="title-md">Разделение (Severance)</h3>
+              <p class="text-body-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="body-sm">Смотрю • 2 сезон</p>
+            </header>
+          </a>
+
+          <!-- Fav 3 -->
+          <a href="#title-dungeon" class="group flex flex-col focus-visible:outline-none">
+            <div class="relative aspect-[2/3] w-full rounded bg-dark-surface-container-low overflow-hidden ring-1 ring-dark-outline-variant/60 group-hover:ring-dark-primary/60 mb-gutter-sm transition-all duration-state-change">
+              <img src="../../images/poster_dungeon.jpg" alt="Постер Подземелье вкусностей" class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-surface-enter" />
+              <span class="absolute top-2.5 left-2.5 px-gutter-sm py-0.5 rounded-sm bg-dark-surface/80 backdrop-blur-md text-accent-rating font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">★ 8.6</span>
+              <span class="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-dark-surface/80 backdrop-blur-md text-dark-tertiary flex items-center justify-center">
+                <span class="material-symbols-outlined text-body-lg" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">bookmark</span>
+              </span>
+              <div class="absolute bottom-0 inset-x-0 h-1 bg-dark-surface-container-highest">
+                <div class="h-full w-3/5 bg-dark-primary"></div>
+              </div>
+            </div>
+            <header class="space-y-gutter-xs px-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface group-hover:text-dark-primary line-clamp-2" data-design-text-token="title-md">Подземелье вкусностей</h3>
+              <p class="text-body-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="body-sm">Смотрю • 14 / 24 сер.</p>
+            </header>
+          </a>
+
+          <!-- Fav 4 -->
+          <a href="#title-shogun" class="group flex flex-col focus-visible:outline-none">
+            <div class="relative aspect-[2/3] w-full rounded bg-dark-surface-container-low overflow-hidden ring-1 ring-dark-outline-variant/60 group-hover:ring-dark-primary/60 mb-gutter-sm transition-all duration-state-change">
+              <img src="../../images/poster_shogun.jpg" alt="Постер Сёгун" class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-surface-enter" />
+              <span class="absolute top-2.5 left-2.5 px-gutter-sm py-0.5 rounded-sm bg-dark-surface/80 backdrop-blur-md text-accent-rating font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">★ 8.7</span>
+              <span class="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-dark-surface/80 backdrop-blur-md text-dark-tertiary flex items-center justify-center">
+                <span class="material-symbols-outlined text-body-lg" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">bookmark</span>
+              </span>
+            </div>
+            <header class="space-y-gutter-xs px-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface group-hover:text-dark-primary line-clamp-2" data-design-text-token="title-md">Сёгун (Shōgun)</h3>
+              <p class="text-body-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="body-sm">В планах • 10 сер.</p>
+            </header>
+          </a>
+
+          <!-- Fav 5 -->
+          <a href="#title-dune" class="group flex flex-col focus-visible:outline-none">
+            <div class="relative aspect-[2/3] w-full rounded bg-dark-surface-container-low overflow-hidden ring-1 ring-dark-outline-variant/60 group-hover:ring-dark-primary/60 mb-gutter-sm transition-all duration-state-change">
+              <img src="../../images/poster_dune.jpg" alt="Постер Дюна: Часть вторая" class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-surface-enter" />
+              <span class="absolute top-2.5 left-2.5 px-gutter-sm py-0.5 rounded-sm bg-dark-surface/80 backdrop-blur-md text-accent-rating font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">★ 8.5</span>
+              <span class="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-accent-watched text-dark-on-secondary flex items-center justify-center">
+                <span class="material-symbols-outlined text-body-lg" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">check</span>
+              </span>
+              <div class="absolute bottom-0 inset-x-0 h-1 bg-accent-watched"></div>
+            </div>
+            <header class="space-y-gutter-xs px-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface group-hover:text-dark-primary line-clamp-2" data-design-text-token="title-md">Дюна: Часть вторая</h3>
+              <p class="text-body-sm text-dark-secondary tabular-nums" data-design-text-token="body-sm">Просмотрено • 166 мин</p>
+            </header>
+          </a>
+
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    document.querySelectorAll('.fav-status-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.fav-status-btn').forEach(b => {
+          b.setAttribute('aria-pressed', 'false');
+          b.className = 'fav-status-btn inline-flex items-center px-gutter-md py-gutter-xs rounded-full bg-dark-surface-container-low border border-dark-outline-variant/60 text-dark-on-surface hover:bg-dark-surface-container transition-colors duration-state-change';
+        });
+        btn.setAttribute('aria-pressed', 'true');
+        btn.className = 'fav-status-btn inline-flex items-center px-gutter-md py-gutter-xs rounded-full bg-dark-primary text-dark-on-primary transition-colors duration-state-change';
+      });
+    });
+  </script>
+</body>
+</html>
