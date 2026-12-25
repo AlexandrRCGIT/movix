@@ -121,7 +121,7 @@ unsafe extern "C" fn gl_get_proc_address(ctx: *mut c_void, name: *const c_char) 
 }
 
 impl MpvRaw {
-    fn create_libmpv() -> Result<Self, String> {
+    fn create_libmpv(parent: Option<isize>) -> Result<Self, String> {
         let candidates: &[&str] = if cfg!(target_os = "macos") {
             &[
                 "/opt/homebrew/lib/libmpv.2.dylib",
@@ -229,7 +229,15 @@ impl MpvRaw {
                 mpv_render_context_free,
             };
 
-            raw.set_opt("vo", "libmpv");
+            if let Some(hwnd) = parent {
+                // mpv owns a child window and tracks the Tauri client's size.
+                raw.set_opt("wid", &hwnd.to_string());
+                raw.set_opt("vo", "gpu-next");
+                raw.set_opt("gpu-api", "d3d11");
+                raw.set_opt("input-cursor", "no");
+            } else {
+                raw.set_opt("vo", "libmpv");
+            }
             if cfg!(target_os = "macos") {
                 raw.set_opt("hwdec", "videotoolbox-copy");
             } else {
@@ -443,10 +451,10 @@ impl PlayerController {
         }
     }
 
-    pub fn ensure_created(&self) -> Result<(), String> {
+    pub fn ensure_created(&self, parent: Option<isize>) -> Result<(), String> {
         let mut guard = self.mpv.lock().map_err(|e| e.to_string())?;
         if guard.is_none() {
-            *guard = Some(MpvRaw::create_libmpv()?);
+            *guard = Some(MpvRaw::create_libmpv(parent)?);
         }
         Ok(())
     }
