@@ -76,9 +76,14 @@ export function App() {
   } | null>(null);
   const [kodikResults, setKodikResults] = useState<KodikResult[]>([]);
   const [kodikLoading, setKodikLoading] = useState(false);
-  const [kodikError, setKodikError] = useState<string | null>(null);
+  const [kodikError, setKodikError] = useState<"kodikOffline" | "kodikNotConfigured" | "kodikFailed" | null>(null);
   const [selectedKodikId, setSelectedKodikId] = useState<string>("");
-  const [playingEpisode, setPlayingEpisode] = useState<Episode | null>(null);
+  const [playingEpisode, updateEpisode] = useState<Episode | null>(null);
+  const [actionAt, setActionAt] = useState(0);
+  const setPlayingEpisode = (ep: Episode | null, at = performance.now()) => {
+    setActionAt(at);
+    updateEpisode(ep);
+  };
   const [roomCode, setRoomCode] = useState("");
 
   const toggleFavorite = (id: string) => {
@@ -170,6 +175,7 @@ export function App() {
   };
 
   const openTorrentLink = async (url: string, fallbackMagnet?: string) => {
+    const started = performance.now();
     setTorrentLoading(true);
     setTorrentError(null);
     try {
@@ -188,7 +194,7 @@ export function App() {
           duration_sec: null,
           skips: null,
           stream_url: f.stream_url,
-        });
+        }, started);
       }
     } catch (err) {
       setTorrentError(String(err));
@@ -225,48 +231,42 @@ export function App() {
       setTorrents([]);
       setTorrentError(null);
       setActiveTorrentSession(null);
-      // Preload Kodik voiceovers silently in background using exact shikimori_id when available
-      invoke<KodikSearchResponse>("kodik_search", {
-        serverUrl,
-        title: details.shikimori_id ? null : details.summary.title_ru,
-        shikimoriId: details.shikimori_id ?? null,
-        kinopoiskId: null,
-        types: "anime,anime-serial",
-      })
-        .then((res) => {
-          const list = res.results ?? [];
-          setKodikResults(list);
-          if (list.length > 0) setSelectedKodikId(list[0].id);
-        })
-        .catch(() => {});
+      void requestKodik(details);
     } catch (err) {
       setError(String(err));
     }
   };
 
-  const loadKodikForTitle = async (details: TitleDetails) => {
-    setSourceTab("kodik");
-    if (kodikResults.length > 0) return;
+  // A tab click can arrive while the voiceover preload is still in flight.
+  const kodikRequest = useRef(0);
+  const requestKodik = async (details: TitleDetails) => {
+    const request = ++kodikRequest.current;
     setKodikLoading(true);
     setKodikError(null);
     try {
       const res = await invoke<KodikSearchResponse>("kodik_search", {
-        serverUrl,
+        serverUrl: serverUrl.trim(),
         title: details.shikimori_id ? null : details.summary.title_ru,
         shikimoriId: details.shikimori_id ?? null,
         kinopoiskId: null,
         types: "anime,anime-serial",
       });
+      if (request !== kodikRequest.current) return;
       const list = res.results ?? [];
       setKodikResults(list);
-      if (list.length > 0) {
-        setSelectedKodikId(list[0].id);
-      }
+      setSelectedKodikId(list[0]?.id ?? "");
     } catch (err) {
-      setKodikError(String(err));
+      if (request !== kodikRequest.current) return;
+      setKodikError(err === "server_unavailable" ? "kodikOffline" :
+        err === "provider_not_configured" ? "kodikNotConfigured" : "kodikFailed");
     } finally {
-      setKodikLoading(false);
+      if (request === kodikRequest.current) setKodikLoading(false);
     }
+  };
+
+  const loadKodikForTitle = (details: TitleDetails) => {
+    setSourceTab("kodik");
+    if (!kodikLoading && !kodikResults.length) void requestKodik(details);
   };
 
   const buildKodikEpisodes = (item: KodikResult | undefined): Episode[] => {
@@ -367,6 +367,7 @@ export function App() {
 
     return (
       <PlayerOverlay
+        actionAt={actionAt}
         titleId={selectedTitle.summary.id}
         titleName={selectedTitle.summary.title_ru}
         episode={playingEpisode}
@@ -387,6 +388,8 @@ export function App() {
         labels={{
           back: t.title.back,
           episode: t.title.episode,
+          episodes: t.player.episodes,
+          autoplay: t.player.autoplay,
           skipOpening: t.player.skipOpening,
           skipEnding: t.player.skipEnding,
           nextEpisodeIn: t.player.nextEpisodeIn,
@@ -397,6 +400,8 @@ export function App() {
           voiceover: t.player.voiceover,
           buffering: t.player.buffering,
           playNow: t.player.playNow,
+          retry: t.player.retry,
+          playbackError: t.player.playbackError,
         }}
       />
     );
@@ -711,7 +716,19 @@ export function App() {
                 kodikLoading ? (
                   <p className="text-sm text-zinc-400">{t.title.kodikLoading}</p>
                 ) : kodikError ? (
-                  <p className="text-sm text-rose-400">{kodikError}</p>
+                  <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+                    <p className="text-zinc-300">{t.title[kodikError]}</p>
+                    <button onClick={() => loadKodikForTitle(selectedTitle)}
+                      className="rounded-xl bg-violet-600 px-4 py-2 font-medium hover:bg-violet-500">
+                      {t.player.retry}
+                    </button>
+                    {kodikError === "kodikOffline" && (
+                      <button onClick={() => { setSelectedTitle(null); setTab("settings"); }}
+                        className="rounded-xl bg-zinc-800 px-4 py-2 hover:bg-zinc-700">
+                        {t.nav.settings}
+                      </button>
+                    )}
+                  </div>
                 ) : kodikResults.length === 0 ? (
                   <p className="text-sm text-zinc-400">{t.title.kodikEmpty}</p>
                 ) : (

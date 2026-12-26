@@ -5,7 +5,13 @@ use axum::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{error::AppError, state::AppState};
+use crate::error::AppError;
+
+#[derive(Clone)]
+pub struct KodikState {
+    pub http: reqwest::Client,
+    pub token: Option<String>,
+}
 
 const KODIK_API_BASE: &str = "https://v1.kod-api.com";
 
@@ -25,16 +31,15 @@ pub struct KodikListQuery {
     pub next: Option<String>,
 }
 
-fn require_token(state: &AppState) -> Result<&str, AppError> {
+fn require_token(state: &KodikState) -> Result<&str, AppError> {
     state
-        .config
-        .kodik_api_token
+        .token
         .as_deref()
         .ok_or_else(|| AppError::BadRequest("KODIK_API_TOKEN is not configured on server".into()))
 }
 
 pub async fn search(
-    State(state): State<AppState>,
+    State(state): State<KodikState>,
     Query(q): Query<KodikSearchQuery>,
 ) -> Result<Json<Value>, AppError> {
     let token = require_token(&state)?;
@@ -74,7 +79,7 @@ pub async fn search(
         .query(&params)
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("Kodik request failed: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("Kodik request failed: {}", e.without_url())))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -84,13 +89,13 @@ pub async fn search(
     let body: Value = resp
         .json()
         .await
-        .map_err(|e| AppError::Internal(format!("Invalid Kodik JSON: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("Invalid Kodik JSON: {}", e.without_url())))?;
 
     Ok(Json(body))
 }
 
 pub async fn list(
-    State(state): State<AppState>,
+    State(state): State<KodikState>,
     Query(q): Query<KodikListQuery>,
 ) -> Result<Json<Value>, AppError> {
     let token = require_token(&state)?;
@@ -119,7 +124,7 @@ pub async fn list(
         .query(&params)
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("Kodik request failed: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("Kodik request failed: {}", e.without_url())))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -129,7 +134,7 @@ pub async fn list(
     let body: Value = resp
         .json()
         .await
-        .map_err(|e| AppError::Internal(format!("Invalid Kodik JSON: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("Invalid Kodik JSON: {}", e.without_url())))?;
 
     Ok(Json(body))
 }

@@ -40,6 +40,9 @@ export const dictionaries = {
       voiceover: "Озвучка",
       kodikLoading: "Поиск озвучек в Kodik...",
       kodikEmpty: "На Kodik не найдено озвучек для этого тайтла",
+      kodikOffline: "Сервер MoveX недоступен. Запустите сервер или проверьте его адрес в настройках.",
+      kodikNotConfigured: "На сервере MoveX не настроен ключ Kodik.",
+      kodikFailed: "Не удалось получить озвучки от Kodik. Попробуйте ещё раз.",
       statusLabel: "Статус в списке",
       statuses: {
         watching: "Смотрю",
@@ -50,6 +53,8 @@ export const dictionaries = {
       },
     },
     player: {
+      episodes: "Серии",
+      autoplay: "Автопереход",
       skipOpening: "Пропустить опенинг",
       skipEnding: "Пропустить эндинг",
       nextEpisodeIn: "Следующая серия через {sec}с",
@@ -60,6 +65,8 @@ export const dictionaries = {
       voiceover: "Озвучка",
       buffering: "Буферизация",
       playNow: "Смотреть сейчас",
+      retry: "Повторить",
+      playbackError: "Не удалось загрузить видео",
     },
     watchParty: {
       title: "Совместный просмотр",
@@ -121,6 +128,9 @@ export const dictionaries = {
       voiceover: "Translation",
       kodikLoading: "Searching Kodik translations...",
       kodikEmpty: "No Kodik translations found for this title",
+      kodikOffline: "MoveX server unavailable. Start the server or check its address in Settings.",
+      kodikNotConfigured: "The Kodik API key is missing on the MoveX server.",
+      kodikFailed: "Unable to load Kodik translations. Please try again.",
       statusLabel: "List status",
       statuses: {
         watching: "Watching",
@@ -131,6 +141,8 @@ export const dictionaries = {
       },
     },
     player: {
+      episodes: "Episodes",
+      autoplay: "Autoplay",
       skipOpening: "Skip Opening",
       skipEnding: "Skip Ending",
       nextEpisodeIn: "Next episode in {sec}s",
@@ -141,6 +153,8 @@ export const dictionaries = {
       voiceover: "Audio",
       buffering: "Buffering",
       playNow: "Play now",
+      retry: "Retry",
+      playbackError: "Unable to load video",
     },
     watchParty: {
       title: "Watch Party",

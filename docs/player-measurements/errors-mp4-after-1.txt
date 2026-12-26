@@ -1,0 +1,7 @@
+begin errors mp4
+close_loading ok
+timeout 15106
+retry ok
+switch 10.16 10.181333333333335 true 1.25 mode_a_fast 37 paused
+autoplay ok
+done

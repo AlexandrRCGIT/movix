@@ -121,3 +121,21 @@ export interface StreamSource {
   url: string;
   label: string | null;
 }
+
+export interface PlayerStateDto {
+  session_id: number;
+  sequence: number;
+  phase: "closed" | "loading" | "restoring" | "waiting" | "playing" | "paused" | "ended" | "error";
+  target_sec: number;
+  preset: string;
+  initialized: boolean;
+  video_ready: boolean;
+  position_sec: number;
+  duration_sec: number;
+  paused: boolean;
+  volume: number;
+  speed: number;
+  eof_reached: boolean;
+  cache_duration_sec: number;
+  buffering: boolean;
+}

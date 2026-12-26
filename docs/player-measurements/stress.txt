@@ -1,0 +1,26 @@
+ok mode_a_fast
+ok mode_b_fast
+ok mode_a_hq
+ok mode_c_hq
+ok off
+cycle 0 ok
+cycle 1 ok
+cycle 2 ok
+cycle 3 ok
+cycle 4 ok
+cycle 5 ok
+cycle 6 ok
+cycle 7 ok
+cycle 8 ok
+cycle 9 ok
+cycle 10 ok
+cycle 11 ok
+cycle 12 ok
+cycle 13 ok
+cycle 14 ok
+cycle 15 ok
+cycle 16 ok
+cycle 17 ok
+cycle 18 ok
+cycle 19 ok
+done

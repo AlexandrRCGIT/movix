@@ -10,7 +10,6 @@ use providers::{
     anilibria::{AniLibriaProvider, TorrentReleaseDto},
     AnimeProvider,
 };
-use torrent::{TorrentCacheStats, TorrentManager, TorrentSessionDto};
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use std::{
@@ -18,8 +17,10 @@ use std::{
     sync::atomic::{AtomicIsize, Ordering},
 };
 use tauri::{http::Response, Manager, State, WebviewWindow};
+use torrent::{TorrentCacheStats, TorrentManager, TorrentSessionDto};
 
 struct AppCoreState {
+    stopped: tokio::sync::watch::Sender<u64>,
     provider: Arc<AniLibriaProvider>,
     http: reqwest::Client,
     player: Arc<PlayerController>,
@@ -62,11 +63,13 @@ async fn get_stream_sources(
     state: State<'_, AppCoreState>,
     title_id: String,
     episode_number: u32,
+    session_id: u64,
 ) -> Result<Vec<StreamSource>, String> {
-    state
-        .provider
-        .get_stream_sources(&title_id, episode_number)
-        .await
+    let mut stopped = state.stopped.subscribe();
+    tokio::select! {
+        _ = stopped.wait_for(|id| *id >= session_id) => Err("Cancelled".into()),
+        result = state.provider.get_stream_sources(&title_id,episode_number) => result,
+    }
 }
 
 #[tauri::command]
@@ -93,22 +96,7 @@ async fn kodik_search(
         query.push(("types", tp));
     }
 
-    let resp = state
-        .http
-        .get(&url)
-        .query(&query)
-        .timeout(std::time::Duration::from_secs(10))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach MoveX backend ({url}): {e}"))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("Backend HTTP {status}: {body}"));
-    }
-
-    resp.json().await.map_err(|e| e.to_string())
+    kodik_request(&state.http, &url, &query).await
 }
 
 #[tauri::command]
@@ -131,30 +119,47 @@ async fn kodik_list(
         query.push(("next", n));
     }
 
-    let resp = state
-        .http
-        .get(&url)
-        .query(&query)
+    kodik_request(&state.http, &url, &query).await
+}
+
+async fn kodik_request(
+    http: &reqwest::Client,
+    url: &str,
+    query: &[(&str, String)],
+) -> Result<serde_json::Value, String> {
+    let resp = http
+        .get(url)
+        .query(query)
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
-        .map_err(|e| format!("Failed to reach MoveX backend ({url}): {e}"))?;
+        .map_err(|_| "server_unavailable")?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("Backend HTTP {status}: {body}"));
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await.map_err(|_| "provider_error")?;
+    if !status.is_success() || !body["results"].is_array() {
+        if body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("KODIK_API_TOKEN"))
+        {
+            return Err("provider_not_configured".into());
+        }
+        return Err("provider_error".into());
     }
-
-    resp.json().await.map_err(|e| e.to_string())
+    Ok(body)
 }
 
 #[tauri::command]
 async fn extract_kodik_streams(
     state: State<'_, AppCoreState>,
     embed_url: String,
+    session_id: u64,
 ) -> Result<Vec<StreamSource>, String> {
-    providers::kodik::extract_m3u8_sources(&state.http, &embed_url).await
+    let mut stopped = state.stopped.subscribe();
+    tokio::select! {
+        _ = stopped.wait_for(|id| *id >= session_id) => Err("Cancelled".into()),
+        result = providers::kodik::extract_m3u8_sources(&state.http,&embed_url) => result,
+    }
 }
 
 #[tauri::command]
@@ -178,7 +183,9 @@ mod macos_gl {
     use super::*;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2::{msg_send, MainThreadMarker};
-    use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSView, NSWindow, NSWindowOrderingMode};
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions, NSColor, NSView, NSWindow, NSWindowOrderingMode,
+    };
     use objc2_foundation::NSRect;
     use std::sync::atomic::{AtomicBool, AtomicI32};
     use std::sync::{Condvar, Mutex, OnceLock};
@@ -217,6 +224,7 @@ mod macos_gl {
         backing_w: AtomicI32,
         backing_h: AtomicI32,
         hidden: AtomicBool,
+        redraw: AtomicBool,
         dirty: Mutex<bool>,
         cv: Condvar,
     }
@@ -250,7 +258,8 @@ mod macos_gl {
             let h = backing.size.height.round() as i32;
             let prev_w = shared.backing_w.swap(w, Ordering::Release);
             let prev_h = shared.backing_h.swap(h, Ordering::Release);
-            if prev_w != w || prev_h != h {
+            if prev_w != w || prev_h != h || shared.redraw.load(Ordering::Acquire) {
+                shared.redraw.store(true, Ordering::Release);
                 let gl_ctx = shared.gl_ctx as *mut AnyObject;
                 let cgl_ctx = shared.cgl_ctx as *mut c_void;
                 if !gl_ctx.is_null() {
@@ -274,6 +283,7 @@ mod macos_gl {
         if existing != 0 {
             if let Some(shared) = RENDER_SHARED.get() {
                 shared.hidden.store(false, Ordering::Release);
+                shared.redraw.store(true, Ordering::Release);
             }
             let _ = window.with_webview(move |_| unsafe {
                 let view = existing as *mut AnyObject;
@@ -312,8 +322,8 @@ mod macos_gl {
                             return Err("Failed to create NSOpenGLPixelFormat".into());
                         }
 
-                        let view_cls = AnyClass::get(c"NSOpenGLView")
-                            .ok_or("NSOpenGLView class not found")?;
+                        let view_cls =
+                            AnyClass::get(c"NSOpenGLView").ok_or("NSOpenGLView class not found")?;
                         let gl_view_alloc: *mut AnyObject = msg_send![view_cls, alloc];
                         let gl_view: *mut AnyObject =
                             msg_send![gl_view_alloc, initWithFrame: bounds, pixelFormat: pf];
@@ -365,6 +375,7 @@ mod macos_gl {
                             backing_w: AtomicI32::new(init_w),
                             backing_h: AtomicI32::new(init_h),
                             hidden: AtomicBool::new(false),
+                            redraw: AtomicBool::new(true),
                             dirty: Mutex::new(false),
                             cv: Condvar::new(),
                         });
@@ -401,7 +412,11 @@ mod macos_gl {
                                         let _gl = CglLockGuard::lock(
                                             thread_shared.cgl_ctx as *mut c_void,
                                         );
-                                        if thread_shared.player.render_gl_frame(w, h) {
+                                        if thread_shared.player.render_gl_frame(
+                                            w,
+                                            h,
+                                            thread_shared.redraw.swap(false, Ordering::AcqRel),
+                                        ) {
                                             let _: () = msg_send![gl_ctx, flushBuffer];
                                         }
                                     }
@@ -409,9 +424,7 @@ mod macos_gl {
                             })
                             .map_err(|e| format!("Failed to spawn GL render thread: {e}"))?;
 
-                        init_rx
-                            .recv()
-                            .map_err(|e| e.to_string())??;
+                        init_rx.recv().map_err(|e| e.to_string())??;
 
                         Ok(gl_view as isize)
                     }
@@ -444,6 +457,10 @@ async fn player_load(
     window: WebviewWindow,
     state: State<'_, AppCoreState>,
     url: String,
+    session_id: u64,
+    resume: f64,
+    paused: bool,
+    events: bool,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     macos_gl::ensure_video_view(&window, &state.video_view_ptr, &state.player)?;
@@ -460,26 +477,70 @@ async fn player_load(
         state.player.ensure_created(None)?;
     }
 
-    state.player.load_url(&url)
+    use tauri::Emitter;
+    state
+        .player
+        .load_url(&url, session_id, resume, paused, move |snapshot| {
+            if events {
+                let _ = window.emit("player-state", snapshot);
+            }
+        })
 }
 
 #[tauri::command]
-async fn player_toggle_pause(state: State<'_, AppCoreState>) -> Result<(), String> {
-    state.player.toggle_pause()
+fn player_config() -> serde_json::Value {
+    serde_json::json!({
+        "events": std::env::var("MOVEX_PLAYER_EVENTS").as_deref() == Ok("1"),
+        "trace": std::env::var("MOVEX_PLAYER_TRACE").as_deref() == Ok("1")
+    })
 }
 
 #[tauri::command]
-async fn player_set_pause(state: State<'_, AppCoreState>, paused: bool) -> Result<(), String> {
-    state.player.set_pause(paused)
+async fn player_mark(session_id: u64, event: String, ms: f64) {
+    if std::env::var("MOVEX_PLAYER_TRACE").as_deref() != Ok("1")
+        || !matches!(
+            event.as_str(),
+            "action"
+                | "source_request"
+                | "source"
+                | "load"
+                | "uncovered"
+                | "progress"
+                | "error"
+                | "pause_input"
+                | "pause_paint"
+                | "seek_input"
+                | "close"
+        )
+    {
+        return;
+    }
+    player::write_trace(serde_json::json!({
+        "session_id": session_id, "web_ms": ms, "event": event
+    }));
+}
+
+#[tauri::command]
+async fn player_set_pause(
+    state: State<'_, AppCoreState>,
+    session_id: u64,
+    order: u64,
+    paused: bool,
+) -> Result<(), String> {
+    state.player.set_pause(session_id, order, paused)
 }
 
 #[tauri::command]
 async fn player_seek(
     state: State<'_, AppCoreState>,
+    session_id: u64,
+    order: u64,
     position_sec: f64,
     keyframes: Option<bool>,
 ) -> Result<(), String> {
-    state.player.seek(position_sec, keyframes.unwrap_or(false))
+    state
+        .player
+        .seek(session_id, order, position_sec, keyframes.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -519,12 +580,20 @@ async fn player_set_anime4k(
 }
 
 #[tauri::command]
-async fn player_stop(window: WebviewWindow, state: State<'_, AppCoreState>) -> Result<(), String> {
+async fn player_stop(
+    window: WebviewWindow,
+    state: State<'_, AppCoreState>,
+    session_id: u64,
+) -> Result<(), String> {
+    state.stopped.send_modify(|id| *id = (*id).max(session_id));
+    if !state.player.stop(session_id)? {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     macos_gl::hide_video_view(&window, &state.video_view_ptr);
     #[cfg(not(target_os = "macos"))]
     let _ = window;
-    state.player.stop()
+    Ok(())
 }
 
 #[tauri::command]
@@ -553,7 +622,9 @@ async fn torrent_open(
 }
 
 #[tauri::command]
-async fn get_torrent_cache_stats(state: State<'_, AppCoreState>) -> Result<TorrentCacheStats, String> {
+async fn get_torrent_cache_stats(
+    state: State<'_, AppCoreState>,
+) -> Result<TorrentCacheStats, String> {
     Ok(state.torrent.cache_stats())
 }
 
@@ -576,10 +647,7 @@ async fn clear_image_cache(state: State<'_, AppCoreState>) -> Result<(), String>
 pub fn run() {
     let http = reqwest::Client::new();
     let cache_dir = dirs_cache_fallback();
-    let torrent_dir = cache_dir
-        .parent()
-        .unwrap_or(&cache_dir)
-        .join("torrents");
+    let torrent_dir = cache_dir.parent().unwrap_or(&cache_dir).join("torrents");
     let image_cache = Arc::new(ImageCache::new(
         cache_dir,
         DEFAULT_CACHE_LIMIT_BYTES,
@@ -588,6 +656,7 @@ pub fn run() {
     let protocol_cache = Arc::clone(&image_cache);
 
     let core_state = AppCoreState {
+        stopped: tokio::sync::watch::channel(0).0,
         provider: Arc::new(AniLibriaProvider::new()),
         http,
         player: Arc::new(PlayerController::new()),
@@ -642,7 +711,8 @@ pub fn run() {
             extract_kodik_streams,
             check_server_health,
             player_load,
-            player_toggle_pause,
+            player_config,
+            player_mark,
             player_set_pause,
             player_seek,
             player_set_volume,
@@ -658,6 +728,12 @@ pub fn run() {
             clear_torrent_cache,
         ])
         .setup(|app| {
+            // Paint the host behind mpv. The WebView must remain transparent.
+            #[cfg(target_os = "windows")]
+            if let Some(main) = app.get_webview_window("main") {
+                let host = main.as_ref().window();
+                host.set_background_color(Some(tauri::window::Color(0, 0, 0, 255)))?;
+            }
             // Ensure app_cache_dir exists for consistency
             if let Ok(dir) = app.path().app_cache_dir() {
                 let _ = std::fs::create_dir_all(dir.join("images"));
@@ -665,6 +741,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                let state = window.state::<AppCoreState>();
+                state.stopped.send_replace(u64::MAX);
+                let _ = state.player.stop(u64::MAX);
+            }
             #[cfg(target_os = "macos")]
             if let tauri::WindowEvent::Resized(_) = event {
                 if let Some(wv) = window.app_handle().get_webview_window(window.label()) {

@@ -28,7 +28,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let config = Config::from_env();
+    let mut config = Config::from_env();
+    let provider = routes::kodik::KodikState {
+        http: reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .build()?,
+        token: config.kodik_api_token.take(),
+    };
+    let app = Router::new()
+        .route(
+            "/health",
+            get(|| async { Json(serde_json::json!({ "status": "ok" })) }),
+        )
+        .route("/api/kodik/search", get(routes::kodik::search))
+        .route("/api/kodik/list", get(routes::kodik::list))
+        .with_state(provider);
+
+    // A standalone desktop installation can run the provider without a database.
+    if std::env::args().skip(1).any(|arg| arg == "--kodik-only") {
+        let listener =
+            tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, config.port)).await?;
+        tracing::info!("MoveX Kodik listening on {}", listener.local_addr()?);
+        axum::serve(listener, app).await?;
+        return Ok(());
+    }
 
     let db = PgPoolOptions::new()
         .max_connections(10)
@@ -41,19 +64,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_state = AppState {
         db,
         config: config.clone(),
-        http: reqwest::Client::new(),
         rooms: Arc::new(DashMap::new()),
     };
 
-    let app = Router::new()
-        .route("/health", get(|| async { Json(serde_json::json!({ "status": "ok" })) }))
-        .route("/api/kodik/search", get(routes::kodik::search))
-        .route("/api/kodik/list", get(routes::kodik::list))
+    let services = Router::new()
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/refresh", post(auth::refresh))
         .route("/api/auth/me", get(auth::me))
-        .route("/api/lists", get(routes::library::get_lists).put(routes::library::upsert_list))
+        .route(
+            "/api/lists",
+            get(routes::library::get_lists).put(routes::library::upsert_list),
+        )
         .route(
             "/api/lists/{provider}/{anime_id}",
             delete(routes::library::delete_list_item),
@@ -65,9 +87,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/rooms", post(routes::watch_party::create_room))
         .route("/api/rooms/{code}", get(routes::watch_party::get_room))
         .route("/ws/rooms/{code}", get(routes::watch_party::ws_room))
-        .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http())
         .with_state(app_state);
+
+    let app = app
+        .merge(services)
+        .layer(CorsLayer::permissive())
+        .layer(TraceLayer::new_for_http());
 
     let addr = format!("{}:{}", config.host, config.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;

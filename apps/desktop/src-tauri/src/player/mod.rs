@@ -1,8 +1,29 @@
+mod events;
+mod session;
 use libloading::Library;
 use serde::Serialize;
+use session::{Phase, Session};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
 use std::sync::{Arc, Mutex};
+
+fn enabled(key: &str) -> bool {
+    std::env::var(key).as_deref() == Ok("1")
+}
+
+// Both WebView commands and the mpv worker append to this stream.
+pub(crate) fn write_trace(line: serde_json::Value) {
+    use std::io::Write;
+    static LOCK: Mutex<()> = Mutex::new(());
+    let Ok(_lock) = LOCK.lock() else { return };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(std::env::temp_dir().join("movex-player.jsonl"))
+    {
+        let _ = file.write_all(format!("{line}\n").as_bytes());
+    }
+}
 
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_DOUBLE: c_int = 5;
@@ -35,11 +56,17 @@ struct MpvOpenglFbo {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PlayerStateDto {
+    pub session_id: u64,
+    pub sequence: u64,
+    pub phase: Phase,
+    pub target_sec: f64,
     pub initialized: bool,
+    pub video_ready: bool,
     pub position_sec: f64,
     pub duration_sec: f64,
     pub paused: bool,
     pub volume: f64,
+    pub preset: String,
     pub speed: f64,
     pub eof_reached: bool,
     pub cache_duration_sec: f64,
@@ -49,11 +76,17 @@ pub struct PlayerStateDto {
 impl Default for PlayerStateDto {
     fn default() -> Self {
         Self {
+            session_id: 0,
+            sequence: 0,
+            phase: Phase::Closed,
+            target_sec: 10.,
             initialized: false,
+            video_ready: false,
             position_sec: 0.0,
             duration_sec: 0.0,
             paused: true,
             volume: 100.0,
+            preset: "off".into(),
             speed: 1.0,
             eof_reached: false,
             cache_duration_sec: 0.0,
@@ -63,6 +96,8 @@ impl Default for PlayerStateDto {
 }
 
 struct MpvRaw {
+    session: Session,
+    preset: String,
     _lib: Library,
     _gl_lib: Option<Box<Library>>,
     handle: *mut c_void,
@@ -184,16 +219,20 @@ impl MpvRaw {
                     b"mpv_get_property\0",
                 )
                 .map_err(|e| e.to_string())?;
-            let mpv_render_context_create = *lib
-                .get::<unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut MpvRenderParam) -> c_int>(
-                    b"mpv_render_context_create\0",
-                )
-                .map_err(|e| e.to_string())?;
-            let mpv_render_context_set_update_callback = *lib
-                .get::<unsafe extern "C" fn(*mut c_void, unsafe extern "C" fn(*mut c_void), *mut c_void)>(
-                    b"mpv_render_context_set_update_callback\0",
-                )
-                .map_err(|e| e.to_string())?;
+            let mpv_render_context_create =
+                *lib.get::<unsafe extern "C" fn(
+                    *mut *mut c_void,
+                    *mut c_void,
+                    *mut MpvRenderParam,
+                ) -> c_int>(b"mpv_render_context_create\0")
+                    .map_err(|e| e.to_string())?;
+            let mpv_render_context_set_update_callback =
+                *lib.get::<unsafe extern "C" fn(
+                    *mut c_void,
+                    unsafe extern "C" fn(*mut c_void),
+                    *mut c_void,
+                )>(b"mpv_render_context_set_update_callback\0")
+                    .map_err(|e| e.to_string())?;
             let mpv_render_context_update = *lib
                 .get::<unsafe extern "C" fn(*mut c_void) -> u64>(b"mpv_render_context_update\0")
                 .map_err(|e| e.to_string())?;
@@ -212,6 +251,8 @@ impl MpvRaw {
             }
 
             let raw = Self {
+                session: Session::new(0, 0., true, false),
+                preset: "off".into(),
                 _lib: lib,
                 _gl_lib: None,
                 handle,
@@ -250,8 +291,24 @@ impl MpvRaw {
             raw.set_opt("input-vo-keyboard", "no");
             raw.set_opt("sub-auto", "fuzzy");
             raw.set_opt("cache", "yes");
-            raw.set_opt("demuxer-readahead-secs", "30");
-            raw.set_opt("demuxer-max-bytes", "150MiB");
+            // cache-secs may override demuxer-readahead-secs on network streams.
+            // Keep mpv's original cache-secs unless running a controlled experiment.
+            let readahead = std::env::var("MOVEX_READAHEAD").ok();
+            let seconds = readahead
+                .as_deref()
+                .filter(|v| matches!(*v, "10" | "20" | "30"));
+            raw.set_opt("demuxer-readahead-secs", seconds.unwrap_or("30"));
+            if let Some(value) = seconds {
+                raw.set_opt("cache-secs", value);
+            }
+            raw.set_opt(
+                "demuxer-max-bytes",
+                match std::env::var("MOVEX_CACHE_MIB").as_deref() {
+                    Ok("32") => "32MiB",
+                    Ok("64") => "64MiB",
+                    _ => "150MiB",
+                },
+            );
             raw.set_opt("cache-pause", "yes");
             raw.set_opt("cache-pause-wait", "3");
 
@@ -313,12 +370,12 @@ impl MpvRaw {
         Ok(())
     }
 
-    unsafe fn render_gl_frame(&self, width: i32, height: i32) -> bool {
+    unsafe fn render_gl_frame(&self, width: i32, height: i32, redraw: bool) -> bool {
         if self.render_ctx.is_null() || width <= 0 || height <= 0 {
             return false;
         }
         let flags = (self.mpv_render_context_update)(self.render_ctx);
-        if (flags & 1) == 0 {
+        if !redraw && (flags & 1) == 0 {
             return false;
         }
         let mut fbo = MpvOpenglFbo {
@@ -363,7 +420,7 @@ impl MpvRaw {
         ptrs.push(ptr::null());
         let rc = unsafe { (self.mpv_command)(self.handle, ptrs.as_mut_ptr()) };
         if rc < 0 {
-            Err(format!("mpv_command {:?} failed: {rc}", args))
+            Err(format!("mpv command failed: {rc}"))
         } else {
             Ok(())
         }
@@ -396,12 +453,73 @@ impl MpvRaw {
         }
     }
 
-    fn set_str(&self, prop: &str, val: &str) {
-        if let (Ok(k), Ok(v)) = (CString::new(prop), CString::new(val)) {
-            unsafe {
-                (self.mpv_set_property_string)(self.handle, k.as_ptr(), v.as_ptr());
+    fn string(&self, key: &str) -> Option<String> {
+        let name = CString::new(key).ok()?;
+        unsafe {
+            let free = self
+                ._lib
+                .get::<unsafe extern "C" fn(*mut c_void)>(b"mpv_free\0")
+                .ok()?;
+            let mut out: *mut c_char = ptr::null_mut();
+            if (self.mpv_get_property)(self.handle, name.as_ptr(), 1, ptr::addr_of_mut!(out).cast())
+                < 0
+                || out.is_null()
+            {
+                return None;
+            }
+            let value = CStr::from_ptr(out).to_string_lossy().into_owned();
+            free(out.cast());
+            Some(value)
+        }
+    }
+
+    fn set_str(&self, prop: &str, val: &str) -> Result<(), String> {
+        let k = CString::new(prop).map_err(|e| e.to_string())?;
+        let v = CString::new(val).map_err(|e| e.to_string())?;
+        if unsafe { (self.mpv_set_property_string)(self.handle, k.as_ptr(), v.as_ptr()) } < 0 {
+            return Err(format!("mpv rejected {prop}"));
+        }
+        Ok(())
+    }
+
+    fn apply_shaders(&mut self, preset: &str, chain: &str) -> Result<(), String> {
+        let scale = if preset == "off" {
+            "bilinear"
+        } else if cfg!(target_os = "macos") {
+            "spline36"
+        } else {
+            "ewa_lanczossharp"
+        };
+        let mut previous = Vec::new();
+        for key in ["scale", "cscale", "dscale", "glsl-shaders"] {
+            if preset == "off" && key == "dscale" {
+                continue;
+            }
+            let old = self
+                .string(key)
+                .ok_or_else(|| format!("Cannot read {key}"))?;
+            previous.push((key, old));
+        }
+        for (i, (key, old)) in previous.iter().enumerate() {
+            let val = match *key {
+                "glsl-shaders" => chain,
+                "dscale" => "mitchell",
+                _ => scale,
+            };
+            if old != val {
+                if let Err(e) = self.set_str(key, val) {
+                    for (k, v) in previous[..i].iter().rev() {
+                        let _ = self.set_str(k, v);
+                    }
+                    return Err(e);
+                }
             }
         }
+        self.preset = preset.into();
+        self.session.state.preset = self.preset.clone();
+        self.session.dirty = true;
+        self.trace("preset");
+        Ok(())
     }
 
     fn get_double(&self, prop: &str) -> Option<f64> {
@@ -442,14 +560,17 @@ impl MpvRaw {
 }
 
 pub struct PlayerController {
-    mpv: Mutex<Option<MpvRaw>>,
+    // Drop the worker before the final Arc to libmpv.
+    worker: Mutex<(u64, Option<events::Worker>)>,
+    mpv: Arc<Mutex<Option<MpvRaw>>>,
     render_lock: Mutex<()>,
 }
 
 impl PlayerController {
     pub fn new() -> Self {
         Self {
-            mpv: Mutex::new(None),
+            worker: Mutex::new((0, None)),
+            mpv: Arc::new(Mutex::new(None)),
             render_lock: Mutex::new(()),
         }
     }
@@ -473,48 +594,83 @@ impl PlayerController {
         mpv.init_gl_render_context(update_cb, cb_ctx)
     }
 
-    pub unsafe fn render_gl_frame(&self, width: i32, height: i32) -> bool {
+    pub unsafe fn render_gl_frame(&self, width: i32, height: i32, redraw: bool) -> bool {
         let _rl = self.render_lock.lock();
         if let Ok(guard) = self.mpv.lock() {
             if let Some(mpv) = guard.as_ref() {
-                return mpv.render_gl_frame(width, height);
+                return mpv.render_gl_frame(width, height, redraw);
             }
         }
         false
     }
 
-    pub fn load_url(&self, url: &str) -> Result<(), String> {
-        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
-        let mpv = guard.as_ref().ok_or("Player not initialized")?;
-        // Start paused so the frontend can pre-buffer ~10s before playback
+    pub fn load_url(
+        &self,
+        url: &str,
+        id: u64,
+        resume: f64,
+        paused: bool,
+        emit: impl Fn(PlayerStateDto) + Send + 'static,
+    ) -> Result<(), String> {
+        let mut active = self.worker.lock().map_err(|e| e.to_string())?;
+        if id <= active.0 {
+            return Err("Session expired".into());
+        }
+        active.0 = id;
+        active.1.take();
+        let mut guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_mut().ok_or("Player not initialized")?;
+        let _ = mpv.command(&["stop"]);
+        mpv.session = Session::new(id, resume, paused, enabled("MOVEX_PLAYER_ADAPTIVE"));
+        mpv.session.state.preset = mpv.preset.clone();
+        mpv.session.state.volume = mpv.get_double("volume").unwrap_or(100.);
+        mpv.session.state.speed = mpv.get_double("speed").unwrap_or(1.);
         mpv.set_flag("pause", true);
-        mpv.command(&["loadfile", url, "replace"])
-    }
-
-    pub fn set_pause(&self, paused: bool) -> Result<(), String> {
-        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
-        let mpv = guard.as_ref().ok_or("Player not initialized")?;
-        mpv.set_flag("pause", paused);
+        mpv.set_double("cache-pause-wait", 3.);
+        let worker = events::Worker::start(mpv, self.mpv.clone(), emit)?;
+        mpv.trace("load");
+        let result = mpv.command(&["loadfile", url, "replace"]);
+        drop(guard);
+        result?;
+        active.1 = Some(worker);
         Ok(())
     }
 
-    pub fn toggle_pause(&self) -> Result<(), String> {
-        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
-        let mpv = guard.as_ref().ok_or("Player not initialized")?;
-        let paused = mpv.get_flag("pause").unwrap_or(false);
-        mpv.set_flag("pause", !paused);
+    pub fn set_pause(&self, id: u64, order: u64, paused: bool) -> Result<(), String> {
+        let mut guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_mut().ok_or("Player not initialized")?;
+        let s = &mut mpv.session;
+        if !s.accepts_event(id) || order <= s.pause_order {
+            return Ok(());
+        }
+        s.pause_order = order;
+        s.state.paused = paused;
+        s.force = !paused;
+        s.dirty = true;
+        if s.released {
+            mpv.set_flag("pause", paused);
+        }
+        mpv.trace("pause_command");
         Ok(())
     }
 
-    pub fn seek(&self, position_sec: f64, keyframes: bool) -> Result<(), String> {
-        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
-        let mpv = guard.as_ref().ok_or("Player not initialized")?;
-        let mode = if keyframes {
-            "absolute+keyframes"
-        } else {
-            "absolute"
-        };
-        mpv.command(&["seek", &position_sec.to_string(), mode])
+    pub fn seek(&self, id: u64, order: u64, pos: f64, quick: bool) -> Result<(), String> {
+        let mut guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_mut().ok_or("Player not initialized")?;
+        let s = &mut mpv.session;
+        if !s.accept_seek(id, order) {
+            return Ok(());
+        }
+        s.resume = pos;
+        if !s.loaded {
+            return Ok(());
+        }
+        if !s.released {
+            s.transition(Phase::Restoring);
+        }
+        s.reset_progress(std::time::Instant::now());
+        mpv.trace("seek");
+        mpv.seek_to(pos, quick)
     }
 
     pub fn set_volume(&self, volume: f64) -> Result<(), String> {
@@ -531,17 +687,19 @@ impl PlayerController {
         Ok(())
     }
 
-    pub fn set_anime4k(&self, preset: &str, shader_dir: Option<&std::path::Path>) -> Result<(), String> {
-        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
-        let mpv = guard.as_ref().ok_or("Player not initialized")?;
-
-        if preset == "off" {
-            mpv.set_str("glsl-shaders", "");
-            mpv.set_str("scale", "bilinear");
-            mpv.set_str("cscale", "bilinear");
+    pub fn set_anime4k(
+        &self,
+        preset: &str,
+        shader_dir: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        let mut guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_mut().ok_or("Player not initialized")?;
+        if mpv.preset == preset {
             return Ok(());
         }
-
+        if preset == "off" {
+            return mpv.apply_shaders(preset, "");
+        }
         let files: &[&str] = match preset {
             "mode_a_fast" => &[
                 "Anime4K_Clamp_Highlights.glsl",
@@ -602,18 +760,8 @@ impl PlayerController {
                     ]
                 }
             }
-            _ => &[],
+            _ => return Err("Unknown preset".into()),
         };
-
-        if cfg!(target_os = "macos") {
-            mpv.set_str("scale", "spline36");
-            mpv.set_str("cscale", "spline36");
-        } else {
-            mpv.set_str("scale", "ewa_lanczossharp");
-            mpv.set_str("cscale", "ewa_lanczossharp");
-        }
-        mpv.set_str("dscale", "mitchell");
-
         let Some(dir) = shader_dir else {
             return Err("Anime4K shader directory not found".into());
         };
@@ -627,37 +775,37 @@ impl PlayerController {
             paths.push(full.to_string_lossy().to_string());
         }
 
-        let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+        let sep = if cfg!(target_os = "windows") {
+            ";"
+        } else {
+            ":"
+        };
         let joined = paths.join(sep);
-        mpv.set_str("glsl-shaders", &joined);
-        Ok(())
+        mpv.apply_shaders(preset, &joined)
     }
 
-    pub fn stop(&self) -> Result<(), String> {
-        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
-        if let Some(mpv) = guard.as_ref() {
-            let _ = mpv.command(&["stop"]);
+    pub fn stop(&self, id: u64) -> Result<bool, String> {
+        let mut active = self.worker.lock().map_err(|e| e.to_string())?;
+        if id < active.0 {
+            return Ok(false);
         }
-        Ok(())
+        active.0 = id;
+        active.1.take();
+        let mut guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        if let Some(mpv) = guard.as_mut() {
+            mpv.session.transition(Phase::Closed);
+            mpv.trace("stop");
+            mpv.session.state = PlayerStateDto::default();
+            mpv.command(&["stop"])?;
+        }
+        Ok(true)
     }
 
     pub fn get_state(&self) -> PlayerStateDto {
-        let Ok(guard) = self.mpv.lock() else {
-            return PlayerStateDto::default();
-        };
-        let Some(mpv) = guard.as_ref() else {
-            return PlayerStateDto::default();
-        };
-        PlayerStateDto {
-            initialized: true,
-            position_sec: mpv.get_double("time-pos").unwrap_or(0.0),
-            duration_sec: mpv.get_double("duration").unwrap_or(0.0),
-            paused: mpv.get_flag("pause").unwrap_or(true),
-            volume: mpv.get_double("volume").unwrap_or(100.0),
-            speed: mpv.get_double("speed").unwrap_or(1.0),
-            eof_reached: mpv.get_flag("eof-reached").unwrap_or(false),
-            cache_duration_sec: mpv.get_double("demuxer-cache-duration").unwrap_or(0.0),
-            buffering: mpv.get_flag("paused-for-cache").unwrap_or(false),
-        }
+        self.mpv
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|m| m.session.state.clone()))
+            .unwrap_or_default()
     }
 }

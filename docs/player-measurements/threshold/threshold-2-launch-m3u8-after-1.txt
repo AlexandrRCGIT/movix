@@ -1,0 +1,6 @@
+begin launch m3u8
+clock_ms 0.600
+visible m3u8 1021.84 992.28 1048.52 0 d3d11va 1920 1080 1
+clock_ms 0.600
+visible m3u8 966.01 960.25 992.69 0 d3d11va 1920 1080 1
+done

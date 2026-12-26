@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -21,21 +21,10 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import type { Episode, StreamSource } from "../types";
-
-const PREBUFFER_TARGET_SEC = 10;
-
-interface PlayerStateDto {
-  initialized: boolean;
-  position_sec: number;
-  duration_sec: number;
-  paused: boolean;
-  volume: number;
-  speed: number;
-  eof_reached: boolean;
-  cache_duration_sec: number;
-  buffering: boolean;
-}
+import type { Episode } from "../types";
+import { cachedImageUrl } from "../imageCache";
+import "./PlayerOverlay.css";
+import { usePlayer } from "./usePlayer";
 
 export interface VoiceoverOption {
   id: string;
@@ -43,6 +32,7 @@ export interface VoiceoverOption {
 }
 
 interface PlayerOverlayProps {
+  actionAt?: number;
   titleId: string;
   titleName: string;
   episode: Episode;
@@ -59,6 +49,8 @@ interface PlayerOverlayProps {
   labels: {
     back: string;
     episode: string;
+    episodes: string;
+    autoplay: string;
     skipOpening: string;
     skipEnding: string;
     nextEpisodeIn: string;
@@ -69,6 +61,8 @@ interface PlayerOverlayProps {
     voiceover: string;
     buffering: string;
     playNow: string;
+    retry: string;
+    playbackError: string;
   };
 }
 
@@ -85,6 +79,7 @@ function formatTime(sec: number): string {
 }
 
 export function PlayerOverlay({
+  actionAt,
   titleId,
   titleName,
   episode,
@@ -100,51 +95,51 @@ export function PlayerOverlay({
   onChangeVoiceover,
   labels,
 }: PlayerOverlayProps) {
-  const [sources, setSources] = useState<StreamSource[]>([]);
-  const [selectedQuality, setSelectedQuality] = useState<string>("");
-  const [state, setState] = useState<PlayerStateDto>({
-    initialized: false,
-    position_sec: 0,
-    duration_sec: 0,
-    paused: true,
-    volume: 100,
-    speed: 1,
-    eof_reached: false,
-    cache_duration_sec: 0,
-    buffering: false,
-  });
-  const [prebuffering, setPrebuffering] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [upscale, setUpscale] = useState<string>("off");
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
-  const [playlistOpen, setPlaylistOpen] = useState(false);
+  const [playlistRequested, setPlaylistRequested] = useState(false);
+  const playlistOpen = playlistRequested && episodes.length > 1 && !!onSelectEpisode;
+  const playlistToggle = useRef<HTMLButtonElement>(null);
+  const activeRow = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (playlistOpen) activeRow.current?.scrollIntoView({ block: "nearest" });
+  }, [playlistOpen, episode.id]);
   const [autoplayEnabled, setAutoplayEnabled] = useState(
     () => localStorage.getItem("movex_autoplay") !== "false",
   );
   const [draggingPos, setDraggingPos] = useState<number | null>(null);
+  const [revealed, setRevealed] = useState(false);
 
   const hideTimerRef = useRef<number | null>(null);
-  const prebufferingRef = useRef(true);
-  prebufferingRef.current = prebuffering;
-  const autoplayRef = useRef(autoplayEnabled);
-  autoplayRef.current = autoplayEnabled;
-  const pendingSeekRef = useRef<number>(0);
-  const prevEpisodeNumRef = useRef<number>(episode.number);
+  const advanced = useRef(false);
+  const { state, setState, error, setError, sources, selectedQuality, current, pause, seek,
+    closePlayer, switchQuality, retry } = usePlayer(titleId, episode, actionAt, controlsVisible || playlistOpen,
+    () => {
+      if (autoplayEnabled && hasNextEpisode) setNextCountdown(5);
+    }, () => {
+      advanced.current = false;
+      setNextCountdown(null);
+      setDraggingPos(null);
+      setRevealed(false);
+      setControlsVisible(true);
+    }, labels.playbackError);
+  const prebuffering = ["loading", "restoring", "waiting"].includes(state.phase);
+  const fill = Math.min(1, state.cache_duration_sec / (state.target_sec || 3));
   const lastSeekSentRef = useRef<number>(0);
   const lastNonZeroVolumeRef = useRef<number>(100);
 
   const handleTogglePause = () => {
-    setState((prev) => ({ ...prev, paused: !prev.paused }));
-    invoke("player_toggle_pause");
+    pause(!current.current.paused);
+    setNextCountdown(null);
   };
 
   const handleSeekRelative = (deltaSec: number) => {
     const maxDur = state.duration_sec > 0 ? state.duration_sec : Infinity;
-    const next = Math.max(0, Math.min(maxDur, state.position_sec + deltaSec));
-    setState((prev) => ({ ...prev, position_sec: next }));
-    invoke("player_seek", { positionSec: next, keyframes: true });
+    const next = Math.max(0, Math.min(maxDur, current.current.position_sec + deltaSec));
+    seek(next);
+    setNextCountdown(null);
   };
 
   const handleSeekInput = (val: number) => {
@@ -152,14 +147,14 @@ export function PlayerOverlay({
     const now = performance.now();
     if (now - lastSeekSentRef.current >= 160) {
       lastSeekSentRef.current = now;
-      invoke("player_seek", { positionSec: val, keyframes: true });
+      seek(val, true);
     }
   };
 
   const handleSeekCommit = (val: number) => {
     setDraggingPos(null);
-    setState((prev) => ({ ...prev, position_sec: val }));
-    invoke("player_seek", { positionSec: val, keyframes: false });
+    seek(val);
+    setNextCountdown(null);
   };
 
   const handleSetVolume = (vol: number) => {
@@ -183,12 +178,10 @@ export function PlayerOverlay({
   };
 
   const toggleAutoplay = () => {
-    setAutoplayEnabled((prev) => {
-      const next = !prev;
-      localStorage.setItem("movex_autoplay", String(next));
-      if (!next) setNextCountdown(null);
-      return next;
-    });
+    const next = !autoplayEnabled;
+    setAutoplayEnabled(next);
+    localStorage.setItem("movex_autoplay", String(next));
+    if (!next) setNextCountdown(null);
   };
 
   const bumpControls = () => {
@@ -200,87 +193,21 @@ export function PlayerOverlay({
   };
 
   useEffect(() => {
-    let cancelled = false;
-    setError(null);
+    if (revealed && !state.paused && !playlistOpen) bumpControls();
+    return () => window.clearTimeout(hideTimerRef.current ?? undefined);
+  }, [revealed, state.paused, playlistOpen]);
+
+  const advance = () => {
+    if (advanced.current) return;
+    advanced.current = true;
     setNextCountdown(null);
-    setPrebuffering(true);
-    if (prevEpisodeNumRef.current !== episode.number) {
-      pendingSeekRef.current = 0;
-      prevEpisodeNumRef.current = episode.number;
-    }
-
-    (async () => {
-      try {
-        const list: StreamSource[] = episode.stream_url
-          ? [{ kind: "mp4", quality: "Torrent", url: episode.stream_url, label: "Torrent" }]
-          : episode.kodik_embed_url
-            ? await invoke<StreamSource[]>("extract_kodik_streams", {
-                embedUrl: episode.kodik_embed_url,
-              })
-            : await invoke<StreamSource[]>("get_stream_sources", {
-                titleId,
-                episodeNumber: episode.number,
-              });
-        if (cancelled) return;
-        setSources(list);
-        if (list.length > 0) {
-          setSelectedQuality(list[0].quality);
-          await invoke("player_load", { url: list[0].url });
-        } else {
-          setPrebuffering(false);
-          setError("No stream sources available for this episode");
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setPrebuffering(false);
-          setError(String(err));
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [titleId, episode.number, episode.kodik_embed_url, episode.stream_url]);
-
-  useEffect(() => {
-    const id = window.setInterval(async () => {
-      try {
-        const s = await invoke<PlayerStateDto>("player_get_state");
-        setState(s);
-        if (pendingSeekRef.current > 2 && s.duration_sec > pendingSeekRef.current) {
-          const targetSeek = pendingSeekRef.current;
-          pendingSeekRef.current = 0;
-          await invoke("player_seek", { positionSec: targetSeek });
-        }
-        if (prebufferingRef.current) {
-          const remaining = s.duration_sec > 0 ? s.duration_sec - s.position_sec : Infinity;
-          const target = Math.min(PREBUFFER_TARGET_SEC, Math.max(1, remaining - 0.5));
-          if (s.cache_duration_sec >= target) {
-            setPrebuffering(false);
-            await invoke("player_set_pause", { paused: false });
-          }
-        }
-        if (
-          autoplayRef.current &&
-          hasNextEpisode &&
-          s.duration_sec > 10 &&
-          (s.eof_reached || s.duration_sec - s.position_sec <= 1.5)
-        ) {
-          setNextCountdown((prev) => (prev === null ? 5 : prev));
-        }
-      } catch {
-        // ignore polling error during shutdown
-      }
-    }, 500);
-
-    return () => window.clearInterval(id);
-  }, [hasNextEpisode]);
+    onNextEpisode();
+  };
 
   useEffect(() => {
     if (nextCountdown === null) return;
     if (nextCountdown <= 0) {
-      onNextEpisode();
+      advance();
       return;
     }
     const timer = window.setTimeout(() => {
@@ -291,7 +218,13 @@ export function PlayerOverlay({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.target instanceof HTMLSelectElement) return;
+      if (e.code === "Space" && e.target instanceof HTMLElement &&
+        (e.target === playlistToggle.current || e.target.closest("#player-episodes"))) return;
+      if (e.repeat && !["ArrowLeft", "ArrowRight"].includes(e.code)) return;
       bumpControls();
+      if (e.target instanceof HTMLInputElement && e.target.type === "range" &&
+        ["ArrowLeft", "ArrowRight"].includes(e.code)) return;
       if (e.code === "Space" || e.key.toLowerCase() === "k") {
         e.preventDefault();
         handleTogglePause();
@@ -309,7 +242,8 @@ export function PlayerOverlay({
         toggleFullscreen();
       } else if (e.code === "Escape") {
         if (playlistOpen) {
-          setPlaylistOpen(false);
+          setPlaylistRequested(false);
+          playlistToggle.current?.focus({ preventScroll: true });
         } else if (isFullscreen) {
           toggleFullscreen();
         } else {
@@ -321,12 +255,10 @@ export function PlayerOverlay({
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  const handleClose = async () => {
-    try {
-      await invoke("player_stop");
-    } finally {
-      onClose();
-    }
+  const handleClose = () => {
+    advanced.current = true;
+    closePlayer();
+    onClose();
   };
 
   const toggleFullscreen = async () => {
@@ -341,26 +273,24 @@ export function PlayerOverlay({
     }
   };
 
-  const switchQuality = async (quality: string) => {
-    const src = sources.find((s) => s.quality === quality);
-    if (!src) return;
-    setSelectedQuality(quality);
-    setPrebuffering(true);
-    pendingSeekRef.current = state.position_sec;
-    await invoke("player_load", { url: src.url });
-  };
+  const forcePlayNow = () => pause(false);
 
-  const forcePlayNow = async () => {
-    setPrebuffering(false);
-    await invoke("player_set_pause", { paused: false });
-  };
+  useEffect(() => {
+    if (state.initialized) setUpscale(state.preset);
+  }, [state.initialized, state.preset]);
 
+  const applyingPreset = useRef(false);
   const changeUpscale = async (preset: string) => {
-    setUpscale(preset);
+    if (applyingPreset.current || preset === upscale) return;
+    applyingPreset.current = true;
+    setError(null);
     try {
       await invoke("player_set_anime4k", { preset });
+      setUpscale(preset);
     } catch (err) {
       setError(String(err));
+    } finally {
+      applyingPreset.current = false;
     }
   };
 
@@ -412,17 +342,29 @@ export function PlayerOverlay({
     return marks;
   }, [state.duration_sec, episode.skips]);
 
-  const showChrome = controlsVisible || state.paused || playlistOpen;
+  // Keep the last frame during a network stall. A new source resets this latch.
+  useEffect(() => {
+    if (state.video_ready && !prebuffering) setRevealed(true);
+  }, [state.video_ready, prebuffering]);
+  const showChrome = !revealed || controlsVisible || state.paused || playlistOpen || !!error;
+  const preview = cachedImageUrl(episode.preview_url);
 
   return (
     <div
       onMouseMove={bumpControls}
       onClick={bumpControls}
-      className="fixed inset-0 z-50 flex flex-col bg-transparent select-none text-dark-on-surface"
+      className="player fixed inset-0 z-50 flex flex-col select-none text-dark-on-surface"
+      data-chrome={showChrome}
+      data-playlist={playlistOpen}
     >
+      <div className="player-cover" aria-hidden="true" data-revealed={revealed && !error}>
+        {preview && <img key={preview} src={preview} alt="" decoding="async"
+          onLoad={e => { e.currentTarget.classList.add("loaded"); }} />}
+      </div>
+      <div className="episode-shade" aria-hidden="true" />
       {/* Top Contextual Vibrancy Toolbar */}
       <header
-        className={`h-14 shrink-0 bg-dark-surface-container-lowest/85 backdrop-blur-2xl border-b border-dark-outline-variant/60 px-5 flex items-center justify-between gap-4 transition-opacity duration-200 ${
+        className={`h-16 relative shrink-0 px-6 flex items-center justify-between gap-4 ${
           showChrome ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
       >
@@ -468,16 +410,14 @@ export function PlayerOverlay({
           {episodes.length > 1 && onSelectEpisode && (
             <button
               type="button"
-              onClick={() => setPlaylistOpen((v) => !v)}
-              aria-pressed={playlistOpen}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[12px] font-semibold transition-colors cursor-pointer ${
-                playlistOpen
-                  ? "bg-dark-surface-container-high border-dark-outline text-dark-on-surface"
-                  : "bg-dark-surface-container-low border-dark-outline-variant/60 text-dark-on-surface-variant hover:text-dark-on-surface hover:bg-dark-surface-container"
-              }`}
+              onClick={() => setPlaylistRequested((v) => !v)}
+              ref={playlistToggle}
+              aria-expanded={playlistOpen}
+              aria-controls={playlistOpen ? "player-episodes" : undefined}
+              className="episode-toggle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
             >
-              <ListVideo className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Серии</span>
+              {playlistOpen ? <X className="size-3.5" /> : <ListVideo className="size-3.5" />}
+              {labels.episodes}
             </button>
           )}
 
@@ -500,36 +440,35 @@ export function PlayerOverlay({
       <div className="flex-1 flex min-h-0 relative bg-transparent">
         {/* Video Interaction Surface */}
         <div
-          onDoubleClick={toggleFullscreen}
+          onDoubleClick={e => { if (e.target === e.currentTarget) void toggleFullscreen(); }}
           onClick={() => {
             if (playlistOpen) {
-              setPlaylistOpen(false);
+              setPlaylistRequested(false);
               return;
             }
             if (!prebuffering) handleTogglePause();
           }}
           className="flex-1 flex items-center justify-center relative bg-transparent"
         >
-          {/* Buffering Glass Pill */}
-          {(prebuffering || state.buffering) && !error && (
+          {(!revealed || prebuffering || state.buffering) && !error && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="flex flex-col items-center gap-3 px-6 py-4 rounded-2xl bg-dark-surface-container-lowest/85 border border-dark-outline-variant/60 backdrop-blur-2xl shadow-2xl"
+              className="player-loading"
+              data-compact={revealed}
             >
-              <div className="flex items-center gap-2.5 text-[13px] font-semibold text-dark-on-surface">
-                <Loader2 className="h-4 w-4 animate-spin text-dark-tertiary" />
-                <span className="tabular-nums">
-                  {labels.buffering}: {Math.min(PREBUFFER_TARGET_SEC, state.cache_duration_sec).toFixed(1)}s / {PREBUFFER_TARGET_SEC}s
+              {!revealed && <>
+                <span className="text-xs font-semibold tracking-widest uppercase text-blue-300">
+                  {labels.episode} {episode.number}
                 </span>
+                <strong className="line-clamp-2 text-3xl tracking-tight">{episode.name || titleName}</strong>
+              </>}
+              <div role="status" className="flex items-center gap-2 text-sm text-white/80">
+                <Loader2 className="size-4 motion-safe:animate-spin" />
+                {labels.buffering}
               </div>
-              <div className="w-52 h-1.5 rounded-full bg-dark-surface-container-highest overflow-hidden">
-                <div
-                  className="h-full bg-dark-primary transition-all duration-300"
-                  style={{
-                    width: `${Math.min(100, (state.cache_duration_sec / PREBUFFER_TARGET_SEC) * 100)}%`,
-                  }}
-                />
-              </div>
+              {!revealed && <div className="player-meter">
+                <div style={{ transform: `scaleX(${fill})` }} />
+              </div>}
               {prebuffering && (
                 <button
                   type="button"
@@ -549,6 +488,8 @@ export function PlayerOverlay({
               className="px-4 py-3 rounded-xl bg-dark-error-container/90 border border-dark-error/40 text-[13px] text-dark-on-error-container backdrop-blur-xl shadow-xl"
             >
               {error}
+              <button className="ml-4 underline" onClick={retry}>{labels.retry}</button>
+              <button className="ml-4 underline" onClick={handleClose}>{labels.back}</button>
             </div>
           )}
 
@@ -561,7 +502,7 @@ export function PlayerOverlay({
                 const target = inOpening
                   ? episode.skips?.opening_end
                   : episode.skips?.ending_end;
-                if (target != null) invoke("player_seek", { positionSec: target });
+                if (target != null) seek(target);
               }}
               className="absolute bottom-4 right-6 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-dark-surface-container/85 backdrop-blur-xl border border-dark-outline-variant/60 text-[13px] font-semibold text-dark-on-surface hover:bg-dark-surface-container-high transition-colors shadow-xl cursor-pointer"
             >
@@ -581,7 +522,7 @@ export function PlayerOverlay({
               </span>
               <button
                 type="button"
-                onClick={onNextEpisode}
+                onClick={advance}
                 className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-dark-primary text-dark-on-primary text-[12px] font-semibold hover:opacity-90 transition cursor-pointer"
               >
                 <FastForward className="h-3.5 w-3.5" />
@@ -598,87 +539,64 @@ export function PlayerOverlay({
           )}
         </div>
 
-        {/* Toggleable Right Episode Playlist Drawer */}
-        {playlistOpen && episodes.length > 0 && onSelectEpisode && (
-          <aside
-            aria-label="Список серий"
-            onClick={(e) => e.stopPropagation()}
-            className="w-80 shrink-0 bg-dark-surface-container-lowest/92 backdrop-blur-2xl border-l border-dark-outline-variant/60 p-4 flex flex-col gap-3"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-headline text-[15px] font-bold text-dark-on-surface">
-                Серии ({episodes.length})
+        {playlistOpen && onSelectEpisode && (
+          <aside id="player-episodes" className="episode-panel" aria-label={labels.episodes}>
+            <div className="flex items-center justify-between gap-3 pb-3">
+              <h2 className="flex items-baseline gap-2 text-lg font-bold">
+                {labels.episodes}
+                <span className="text-sm font-normal text-white/55">{episodes.length}</span>
               </h2>
-              <div className="flex items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <span className="text-[11px] font-semibold text-dark-on-surface-variant">
-                    Автопереход
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={autoplayEnabled}
-                    onChange={toggleAutoplay}
-                    className="rounded bg-dark-surface-container border-dark-outline-variant accent-dark-tertiary cursor-pointer"
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setPlaylistOpen(false)}
-                  aria-label="Закрыть список серий"
-                  className="p-1 rounded-full text-dark-on-surface-variant hover:text-dark-on-surface hover:bg-dark-surface-container transition-colors cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+              <label className="flex cursor-pointer items-center gap-2 py-2 text-xs text-white/80">
+                {labels.autoplay}
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={autoplayEnabled}
+                  onChange={toggleAutoplay}
+                  className="episode-autoplay"
+                />
+              </label>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
+            <div className="episode-list">
               {episodes.map((ep) => {
-                const isActive = ep.id === episode.id;
-                const durLabel =
-                  ep.duration_sec && ep.duration_sec > 0
-                    ? formatTime(ep.duration_sec)
-                    : null;
+                const active = ep.id === episode.id;
+                const duration = active && state.duration_sec > 0 ? state.duration_sec : ep.duration_sec;
+                const title = ep.name || `${labels.episode} ${ep.number}`;
                 return (
                   <button
                     key={ep.id}
+                    ref={active ? activeRow : null}
                     type="button"
-                    onClick={() => {
-                      if (!isActive) {
-                        onSelectEpisode(ep);
-                      }
-                    }}
-                    className={`w-full text-left flex items-center gap-2.5 px-3 py-2.5 rounded-xl transition-colors cursor-pointer ${
-                      isActive
-                        ? "bg-dark-surface-container ring-1 ring-dark-primary/50"
-                        : "bg-dark-surface-container-low/70 hover:bg-dark-surface-container"
-                    }`}
+                    className="episode-row"
+                    aria-current={active ? "true" : undefined}
+                    onClick={() => { if (!active) onSelectEpisode(ep); }}
                   >
-                    <span
-                      className={`w-6 shrink-0 flex items-center justify-center font-mono text-[12px] tabular-nums ${
-                        isActive ? "text-dark-primary" : "text-dark-on-surface-variant"
-                      }`}
-                    >
-                      {isActive ? (
-                        <Play className="h-3.5 w-3.5 fill-current" />
-                      ) : (
-                        String(ep.number).padStart(2, "0")
+                    <span className="episode-index">
+                      {active ? (
+                        <>
+                          <Play aria-hidden="true" className="size-3.5 fill-current" />
+                          <span className="sr-only">{labels.episode} {ep.number}</span>
+                        </>
+                      ) : String(ep.number).padStart(2, "0")}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block truncate" title={title}>{title}</span>
+                      {active && (
+                        <span className="mt-1 flex items-center gap-2 text-[11px] font-medium tabular-nums">
+                          {formatTime(displayedPos)}
+                          {duration != null && duration > 0 && (
+                            <span className="h-0.5 flex-1 overflow-hidden rounded-full bg-white/20">
+                              <span className="block h-full bg-current"
+                                style={{ width: `${Math.min(100, displayedPos / duration * 100)}%` }} />
+                            </span>
+                          )}
+                        </span>
                       )}
                     </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-semibold text-dark-on-surface truncate">
-                        {ep.name || `${labels.episode} ${ep.number}`}
-                      </p>
-                      <p
-                        className={`font-mono text-[11px] tabular-nums ${
-                          isActive ? "text-dark-primary" : "text-dark-on-surface-variant"
-                        }`}
-                      >
-                        {isActive
-                          ? `${formatTime(displayedPos)}${state.duration_sec > 0 ? ` / ${formatTime(state.duration_sec)}` : ""}`
-                          : durLabel ?? `${labels.episode} ${ep.number}`}
-                      </p>
-                    </div>
+                    <span className="episode-duration">
+                      {duration != null && duration > 0 && formatTime(duration)}
+                    </span>
                   </button>
                 );
               })}
@@ -689,11 +607,11 @@ export function PlayerOverlay({
 
       {/* Bottom Apple TV+ Translucent Player HUD Controls */}
       <footer
-        className={`px-4 pb-4 pt-2 transition-opacity duration-200 ${
+        className={`relative px-6 pb-5 pt-2 ${
           showChrome ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
       >
-        <div className="rounded-2xl bg-dark-surface-container-low/90 backdrop-blur-2xl border border-dark-outline-variant/60 px-4 py-3 space-y-3 shadow-2xl">
+        <div className="space-y-3">
           {/* Timeline Scrubber with Buffered Range & Chapter Markers */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between font-mono text-[12px] font-medium text-dark-on-surface-variant tabular-nums">
@@ -706,15 +624,15 @@ export function PlayerOverlay({
               <span>{formatTime(state.duration_sec)}</span>
             </div>
 
-            <div className="relative h-2 w-full rounded-full bg-dark-surface-container-highest overflow-hidden group">
+            <div className="player-track relative h-1 w-full rounded-full bg-white/25 group">
               {/* Buffered track */}
               <div
-                className="absolute inset-y-0 left-0 bg-dark-outline/55 transition-all duration-300"
+                className="absolute inset-y-0 left-0 bg-white/35 rounded-full"
                 style={{ width: `${bufferedPct}%` }}
               />
               {/* Progress track */}
               <div
-                className="absolute inset-y-0 left-0 bg-dark-primary"
+                className="player-position absolute inset-y-0 left-0 rounded-full bg-blue-400"
                 style={{ width: `${progressPct}%` }}
               />
               {/* OP / ED Chapter Markers */}
@@ -734,10 +652,14 @@ export function PlayerOverlay({
                 step={0.5}
                 value={displayedPos}
                 onChange={(e) => handleSeekInput(Number(e.target.value))}
-                onMouseUp={(e) => handleSeekCommit(Number((e.target as HTMLInputElement).value))}
-                onTouchEnd={(e) => handleSeekCommit(Number((e.target as HTMLInputElement).value))}
+                onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+                onPointerUp={(e) => handleSeekCommit(Number(e.currentTarget.value))}
+                onPointerCancel={() => setDraggingPos(null)}
+                onKeyUp={(e) => {
+                  if (draggingPos !== null) handleSeekCommit(Number(e.currentTarget.value));
+                }}
                 aria-label="Перемотка"
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-20"
+                className="absolute inset-x-0 top-1/2 -translate-y-1/2 w-full h-6 opacity-0 cursor-pointer z-20"
               />
             </div>
           </div>
@@ -791,7 +713,7 @@ export function PlayerOverlay({
               {hasNextEpisode && (
                 <button
                   type="button"
-                  onClick={onNextEpisode}
+                  onClick={advance}
                   aria-label="Следующая серия"
                   title={labels.nextEpisodeNow}
                   className="w-8 h-8 rounded-full flex items-center justify-center text-dark-on-surface-variant hover:bg-dark-surface-container hover:text-dark-on-surface transition-colors cursor-pointer"
@@ -837,7 +759,6 @@ export function PlayerOverlay({
                   <select
                     value={activeVoiceoverId}
                     onChange={(e) => {
-                      pendingSeekRef.current = state.position_sec;
                       onChangeVoiceover(e.target.value);
                     }}
                     aria-label={labels.voiceover}
@@ -900,44 +821,6 @@ export function PlayerOverlay({
             </div>
           </div>
 
-          {/* Keyboard Shortcuts Hint Row */}
-          <div className="hidden sm:flex items-center justify-between pt-2 border-t border-dark-outline-variant/40 text-dark-on-surface-variant font-mono text-[11px]">
-            <div className="flex items-center gap-4">
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-dark-surface-container text-dark-on-surface">
-                  Space
-                </kbd>{" "}
-                Пауза
-              </span>
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-dark-surface-container text-dark-on-surface">
-                  ←/→
-                </kbd>{" "}
-                ±10 сек
-              </span>
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-dark-surface-container text-dark-on-surface">
-                  M
-                </kbd>{" "}
-                Звук
-              </span>
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-dark-surface-container text-dark-on-surface">
-                  F
-                </kbd>{" "}
-                Полный экран
-              </span>
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-dark-surface-container text-dark-on-surface">
-                  Esc
-                </kbd>{" "}
-                Выход
-              </span>
-            </div>
-            <span className="text-dark-on-surface-variant/80">
-              Аппаратное декодирование: mpv
-            </span>
-          </div>
         </div>
       </footer>
     </div>
