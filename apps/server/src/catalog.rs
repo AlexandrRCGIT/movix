@@ -1,4 +1,4 @@
-use crate::routes::kodik::{KodikState, KODIK_API_BASE};
+use crate::routes::kodik::KodikState;
 use serde_json::{json, Value};
 use sqlx::{sqlite::SqliteConnectOptions, SqlitePool};
 use std::time::Duration;
@@ -89,12 +89,15 @@ fn normalize(v: &Value, source: &str) -> Option<Value> {
 async fn fetch(state: &KodikState, source: &str, cursor: &str) -> Result<Value> {
     let req = match source {
         KODIK => {
-            let mut req = state.http.get(format!("{KODIK_API_BASE}/list")).query(&[
-                ("token", state.token.as_deref().ok_or("missing token")?),
-                ("types", "anime,anime-serial"),
-                ("limit", "100"),
-                ("with_material_data", "true"),
-            ]);
+            let mut req = state
+                .http
+                .get(format!("{}/list", state.api_origin))
+                .query(&[
+                    ("token", state.token.as_deref().ok_or("missing token")?),
+                    ("types", "anime,anime-serial"),
+                    ("limit", "100"),
+                    ("with_material_data", "true"),
+                ]);
             if !cursor.is_empty() {
                 req = req.query(&[("next", cursor)]);
             }
@@ -630,6 +633,18 @@ mod tests {
     }
 
     #[test]
+    fn catalog_excludes_volatile_player_links() {
+        let row = normalize(
+            &json!({"id":"serial-1","title":"A","link":"//old.example/serial/1",
+            "seasons":{"1":{"link":"//old.example/seria/1"}}}),
+            KODIK,
+        )
+        .unwrap();
+        assert_eq!(row["id"], "serial-1");
+        assert!(!row.to_string().contains("old.example"));
+    }
+
+    #[test]
     fn reads_only_opaque_cursor() {
         assert_eq!(
             next_cursor(
@@ -653,6 +668,8 @@ mod tests {
                 .build()
                 .unwrap(),
             token: Some("test".into()),
+            api_origin: "https://api.example".into(),
+            player_origin: None,
         };
         for source in [KODIK, "anilibria", "latest"] {
             sync(&db, &state, source).await.unwrap()

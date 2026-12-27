@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { kodikPlayerUrl } from "./KodikFrame";
+import { embedUrl, kodikPlayerUrl } from "../kodikUrl";
 import type { Episode, PlayerStateDto, StreamSource } from "../types";
 
 const initial: PlayerStateDto = {
@@ -16,6 +16,7 @@ const config = () => invoke<{ events: boolean; trace: boolean }>("player_config"
 
 export function usePlayer(titleId: string, episode: Episode, actionAt: number | undefined,
   visible: boolean, onEnd: () => void, onReset: () => void, failure: string) {
+  const kodikLink = embedUrl(episode.kodik_origin, episode.kodik_path);
   const [state, setState] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [embed, setEmbed] = useState<string | null>(null);
@@ -88,7 +89,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
         setError("kodik_region");
         return;
       }
-      const fallback = kodikPlayerUrl(episode.kodik_embed_url, pending.current.resume);
+      const fallback = kodikPlayerUrl(kodikLink, pending.current.resume);
       if (fallback) {
         setSources([]);
         setEmbed(fallback);
@@ -145,8 +146,8 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
       mark.current("source_request");
       const list = source ? [source] : episode.stream_url
         ? [{ kind: "mp4" as const, quality: "Torrent", url: episode.stream_url, label: "Torrent" }]
-        : episode.kodik_embed_url
-          ? await invoke<StreamSource[]>("extract_kodik_streams", { embedUrl: episode.kodik_embed_url, sessionId: id })
+        : kodikLink
+          ? await invoke<StreamSource[]>("extract_kodik_streams", { embedUrl: kodikLink, sessionId: id })
           : await invoke<StreamSource[]>("get_stream_sources", { titleId, episodeNumber: episode.number, sessionId: id });
       if (!active()) return;
       mark.current("source");
@@ -177,7 +178,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
       }
     })().catch(fail);
     return stop;
-  }, [titleId, episode.number, episode.id, episode.kodik_embed_url, episode.stream_url, request, actionAt]);
+  }, [titleId, episode.number, episode.id, kodikLink, episode.stream_url, request, actionAt]);
 
   function pause(paused: boolean) {
     const sessionId = session.current;

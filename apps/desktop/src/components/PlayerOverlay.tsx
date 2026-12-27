@@ -360,7 +360,7 @@ export function PlayerOverlay({
   }, [state.video_ready, prebuffering]);
   const showChrome = !!embed || !revealed || controlsVisible || state.paused || playlistOpen || !!error;
   const preview = cachedImageUrl(episode.preview_url);
-  const alternate = episode.kodik_embed_url && onChangeVoiceover &&
+  const alternate = episode.kodik_path && onChangeVoiceover &&
     voiceovers.some(v => v.id === "anilibria") ? (
       <button type="button" className="shrink-0 rounded-full bg-white px-4 py-2 text-xs font-semibold text-black cursor-pointer"
         onClick={() => onChangeVoiceover("anilibria")}>

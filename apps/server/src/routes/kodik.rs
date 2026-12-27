@@ -11,9 +11,49 @@ use crate::error::AppError;
 pub struct KodikState {
     pub http: reqwest::Client,
     pub token: Option<String>,
+    pub api_origin: String,
+    pub player_origin: Option<String>,
 }
 
-pub(crate) const KODIK_API_BASE: &str = "https://v1.kod-api.com";
+pub const DEFAULT_API: &str = "https://v1.kod-api.com";
+
+pub fn configured_origin(key: &str) -> Result<Option<String>, String> {
+    let value = std::env::var(key).unwrap_or_default();
+    if value.trim().is_empty() {
+        return Ok(None);
+    }
+    https_origin(value.trim())
+        .map(Some)
+        .ok_or_else(|| format!("{key} must be an HTTPS origin without credentials, path or query"))
+}
+
+fn https_origin(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    (url.scheme() == "https"
+        && url.domain().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.origin().ascii_serialization())
+}
+
+fn public_response(mut body: Value, state: &KodikState) -> Json<Value> {
+    let next = crate::catalog::next_cursor(&body).unwrap_or_default();
+    if let Some(map) = body.as_object_mut() {
+        map.remove("prev_page");
+        map.remove("next_page");
+        if !next.is_empty() {
+            map.insert("next".into(), Value::String(next));
+        }
+        if let Some(origin) = &state.player_origin {
+            map.insert("player_origin".into(), Value::String(origin.clone()));
+        }
+    }
+    Json(body)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct KodikSearchQuery {
@@ -79,7 +119,7 @@ pub async fn search(
 
     let resp = state
         .http
-        .get(format!("{KODIK_API_BASE}/search"))
+        .get(format!("{}/search", state.api_origin))
         .query(&params)
         .send()
         .await
@@ -95,16 +135,7 @@ pub async fn search(
         .await
         .map_err(|e| AppError::Internal(format!("Invalid Kodik JSON: {}", e.without_url())))?;
 
-    let next = crate::catalog::next_cursor(&body).unwrap_or_default();
-    let mut body = body;
-    if let Some(map) = body.as_object_mut() {
-        map.remove("prev_page");
-        map.remove("next_page");
-        if !next.is_empty() {
-            map.insert("next".into(), Value::String(next));
-        }
-    }
-    Ok(Json(body))
+    Ok(public_response(body, &state))
 }
 
 pub async fn list(
@@ -133,7 +164,7 @@ pub async fn list(
 
     let resp = state
         .http
-        .get(format!("{KODIK_API_BASE}/list"))
+        .get(format!("{}/list", state.api_origin))
         .query(&params)
         .send()
         .await
@@ -149,14 +180,26 @@ pub async fn list(
         .await
         .map_err(|e| AppError::Internal(format!("Invalid Kodik JSON: {}", e.without_url())))?;
 
-    let next = crate::catalog::next_cursor(&body).unwrap_or_default();
-    let mut body = body;
-    if let Some(map) = body.as_object_mut() {
-        map.remove("prev_page");
-        map.remove("next_page");
-        if !next.is_empty() {
-            map.insert("next".into(), Value::String(next));
+    Ok(public_response(body, &state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accepts_only_https_origins() {
+        assert_eq!(
+            https_origin("https://new.example/").as_deref(),
+            Some("https://new.example")
+        );
+        for bad in [
+            "http://new.example",
+            "https://user@new.example",
+            "https://new.example/api",
+            "https://new.example?token=bad",
+            "https://new.example#frag",
+        ] {
+            assert!(https_origin(bad).is_none());
         }
     }
-    Ok(Json(body))
 }

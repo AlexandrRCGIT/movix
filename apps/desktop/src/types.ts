@@ -41,7 +41,8 @@ export interface Episode {
   preview_url: string | null;
   duration_sec: number | null;
   skips: SkipTimestamps | null;
-  kodik_embed_url?: string | null;
+  kodik_path?: string;
+  kodik_origin?: string;
   stream_url?: string | null;
 }
 
@@ -101,6 +102,7 @@ export interface KodikMaterialData {
 }
 
 export interface KodikResult {
+  player_origin?: string;
   id: string;
   type: string;
   link: string;
@@ -120,6 +122,7 @@ export interface KodikResult {
 }
 
 export interface KodikSearchResponse {
+  player_origin?: string;
   results?: KodikResult[];
   next_page?: string | null;
 }

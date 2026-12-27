@@ -1,19 +1,5 @@
 import { useEffect, useRef } from "react";
 
-export function kodikPlayerUrl(link: string | null | undefined, position: number) {
-  if (!link) return null;
-  try {
-    const url = new URL(link, "https://kodikplayer.com");
-    if (url.hostname !== "kodikplayer.com" || url.username || url.password || url.port ||
-        !["http:", "https:"].includes(url.protocol) || !/^\/(seria|serial|video)\//.test(url.pathname)) return null;
-    url.protocol = "https:";
-    url.searchParams.set("only_episode","true");
-    url.searchParams.set("hide_selectors","true");
-    if (position > 0) url.searchParams.set("start_from",String(Math.floor(position)));
-    return url.href;
-  } catch { return null; }
-}
-
 interface Props {
   src: string;
   onStarted: () => void;
@@ -26,9 +12,10 @@ export function KodikFrame(props: Props) {
   const callbacks = useRef(props);
   callbacks.current = props;
   useEffect(() => {
+    const origin = new URL(props.src).origin;
     let ended = false;
     const message = (event: MessageEvent) => {
-      if (event.source !== frame.current?.contentWindow || event.origin !== "https://kodikplayer.com") return;
+      if (event.source !== frame.current?.contentWindow || event.origin !== origin) return;
       const { key, value } = event.data ?? {};
       if (key === "kodik_player_video_started" || key === "kodik_player_play") callbacks.current.onStarted();
       if (key === "kodik_player_video_ended" && !ended) {
@@ -42,7 +29,7 @@ export function KodikFrame(props: Props) {
     };
     window.addEventListener("message", message);
     return () => window.removeEventListener("message", message);
-  }, []);
+  }, [props.src]);
   return <iframe ref={frame} title="Kodik" src={props.src}
     className="absolute inset-0 h-full w-full border-0 bg-black"
     sandbox="allow-scripts allow-same-origin allow-presentation"

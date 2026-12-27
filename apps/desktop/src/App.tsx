@@ -1,3 +1,4 @@
+import { episodePath, playerOrigin } from "./kodikUrl";
 import { mergeTitles, readLibrary, storeLibrary, useDiscovery } from "./components/useDiscovery";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -40,6 +41,9 @@ function loadFavorites(): Set<string> {
     return new Set();
   }
 }
+
+// Each new Kodik response has new material objects and can change the origin.
+const episodeCache = new WeakMap<KodikResult, Episode[]>();
 
 export function App() {
   const [locale, setLocale] = useState<Locale>("ru");
@@ -257,7 +261,10 @@ export function App() {
         types: "anime,anime-serial",
       });
       if (request !== kodikRequest.current) return;
-      const list = res.results ?? [];
+      const list = (res.results ?? []).flatMap(item => {
+        const origin = playerOrigin(res.player_origin ?? item.link);
+        return origin ? [{ ...item, player_origin: origin }] : [];
+      });
       const meta = list[0]?.material_data;
       if (details.summary.provider === "kodik" && meta) {
         setSelectedTitle(current => current === details ?
@@ -286,7 +293,9 @@ export function App() {
   }, [playingEpisode, selectedTitle, sourceTab]);
 
   const buildKodikEpisodes = (item: KodikResult | undefined): Episode[] => {
-    if (!item) return [];
+    if (!item?.player_origin) return [];
+    const cached = episodeCache.get(item);
+    if (cached) return cached;
     if (item.seasons) {
       const seasonKeys = Object.keys(item.seasons).sort((a, b) => Number(a) - Number(b));
       const list: Episode[] = [];
@@ -295,7 +304,8 @@ export function App() {
         const epKeys = Object.keys(epsMap).sort((a, b) => Number(a) - Number(b));
         for (const ek of epKeys) {
           const raw = epsMap[ek];
-          const embedUrl = typeof raw === "string" ? raw : raw.link;
+          const path = episodePath(typeof raw === "string" ? raw : raw.link);
+          if (!path) continue;
           const previewUrl =
             typeof raw === "string" ? null : (raw.screenshots?.[0] ?? null);
           const epTitle = typeof raw === "string" ? null : (raw.title ?? null);
@@ -306,12 +316,18 @@ export function App() {
             preview_url: previewUrl,
             duration_sec: null,
             skips: null,
-            kodik_embed_url: embedUrl,
+            kodik_path: path,
+            kodik_origin: item.player_origin,
           });
         }
       }
-      if (list.length > 0) return list;
+      if (list.length > 0) {
+        episodeCache.set(item, list);
+        return list;
+      }
     }
+    const path = episodePath(item.link);
+    if (!path) return [];
     return [
       {
         id: `${item.id}:1`,
@@ -320,7 +336,8 @@ export function App() {
         preview_url: item.screenshots?.[0] ?? null,
         duration_sec: null,
         skips: null,
-        kodik_embed_url: item.link,
+        kodik_path: path,
+        kodik_origin: item.player_origin,
       },
     ];
   };

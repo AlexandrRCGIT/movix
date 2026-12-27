@@ -35,6 +35,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .timeout(std::time::Duration::from_secs(8))
             .build()?,
         token: config.kodik_api_token.take(),
+        api_origin: routes::kodik::configured_origin("KODIK_API_BASE")?
+            .unwrap_or_else(|| routes::kodik::DEFAULT_API.into()),
+        player_origin: routes::kodik::configured_origin("KODIK_PLAYER_BASE")?,
     };
     let catalog = catalog::Catalog::start(provider.clone());
     let app = Router::new()
