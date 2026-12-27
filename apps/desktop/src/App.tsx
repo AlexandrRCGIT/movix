@@ -85,7 +85,8 @@ export function App() {
   };
   const [roomCode, setRoomCode] = useState("");
 
-  const catalog = useDiscovery(tab === "catalog" ? searchQuery.trim() : "");
+  const [catalogServer, setCatalogServer] = useState(serverUrl.trim());
+  const catalog = useDiscovery(tab === "catalog" ? searchQuery.trim() : "", catalogServer);
   const [saved, setSaved] = useState(() => readLibrary("movex_bookmarks"));
   const [history, setHistory] = useState(() => readLibrary("movex_history"));
   const toggleFavorite = (item: TitleSummary) => {
@@ -201,25 +202,39 @@ export function App() {
     await refreshCacheStats();
   };
 
+  const opening = useRef(0);
   const openTitle = async (id: string) => {
+    const attempt = ++opening.current;
+    const item = catalog.all.find(t => t.id === id) ??
+      catalog.all.find(t => t.variants?.some(v => v.id === id)) ??
+      [...saved, ...history].find(t => t.id === id);
     setError(null);
     try {
-      const [details, eps] = await Promise.all([
-        invoke<TitleDetails>("get_title_details", { id }),
-        invoke<Episode[]>("get_episodes", { id }),
-      ]);
+      const onlyKodik = item?.provider === "kodik";
+      const [details, eps]: [TitleDetails, Episode[]] = onlyKodik
+        ? [{ summary: item, description: null, age_rating: null,
+            type_label: item.format ?? null, shikimori_id: item.shikimori_id }, []]
+        : await invoke<[TitleDetails, Episode[]]>("title_bundle", { id });
+      if (attempt !== opening.current) return;
+      if (item && !onlyKodik) {
+        details.summary = { ...item, ...details.summary };
+        if ("shikimori_id" in item) details.shikimori_id = item.shikimori_id;
+      }
+      ++kodikRequest.current;
+      setKodikLoading(false);
       setSelectedTitle(details);
       window.scrollTo(0, 0);
       setEpisodes(eps);
-      setSourceTab("anilibria");
+      setSourceTab(onlyKodik ? "kodik" : "anilibria");
       setKodikResults([]);
       setSelectedKodikId("");
       setKodikError(null);
       setTorrents([]);
       setTorrentError(null);
       setActiveTorrentSession(null);
-      void requestKodik(details);
+      if (onlyKodik) void requestKodik(details);
     } catch (err) {
+      if (attempt !== opening.current) return;
       setError(String(err));
     }
   };
@@ -231,15 +246,23 @@ export function App() {
     setKodikLoading(true);
     setKodikError(null);
     try {
+      const kinopoisk = !details.shikimori_id ? details.summary.kinopoisk_id : null;
+      const materialId = !details.shikimori_id && !kinopoisk ? details.summary.kodik_id : null;
       const res = await invoke<KodikSearchResponse>("kodik_search", {
         serverUrl: serverUrl.trim(),
-        title: details.shikimori_id ? null : details.summary.title_ru,
+        materialId: materialId ?? null,
+        title: details.shikimori_id || kinopoisk || materialId ? null : details.summary.title_ru,
         shikimoriId: details.shikimori_id ?? null,
-        kinopoiskId: null,
+        kinopoiskId: kinopoisk ?? null,
         types: "anime,anime-serial",
       });
       if (request !== kodikRequest.current) return;
       const list = res.results ?? [];
+      const meta = list[0]?.material_data;
+      if (details.summary.provider === "kodik" && meta) {
+        setSelectedTitle(current => current === details ?
+          { ...details, description: meta.anime_description ?? meta.description ?? null } : current);
+      }
       setKodikResults(list);
       setSelectedKodikId(list[0]?.id ?? "");
     } catch (err) {
@@ -255,6 +278,12 @@ export function App() {
     setSourceTab("kodik");
     if (!kodikLoading && !kodikResults.length) void requestKodik(details);
   };
+
+  // Load alternate voices only once playback starts or the user requests Kodik.
+  useEffect(() => {
+    if (playingEpisode && sourceTab === "anilibria" && selectedTitle?.summary.kodik_id &&
+        !kodikLoading && !kodikResults.length && !kodikError) void requestKodik(selectedTitle);
+  }, [playingEpisode, selectedTitle, sourceTab]);
 
   const buildKodikEpisodes = (item: KodikResult | undefined): Episode[] => {
     if (!item) return [];
@@ -297,6 +326,7 @@ export function App() {
   };
 
   const checkServer = async () => {
+    setCatalogServer(serverUrl.trim());
     localStorage.setItem("movex_server_url", serverUrl);
     try {
       const ok = await invoke<boolean>("check_server_health", { serverUrl });
@@ -603,6 +633,13 @@ export function App() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-lg font-semibold">{t.title.episodesList}</h2>
 
+                {selectedTitle.summary.variants && (
+                  <select className="rounded-xl bg-zinc-800 px-3 py-2 text-sm max-w-xs"
+                    aria-label="AniLibria" value={selectedTitle.summary.id}
+                    onChange={e => void openTitle(e.target.value)}>
+                    {selectedTitle.summary.variants.map(v => <option key={v.id} value={v.id}>{v.title}</option>)}
+                  </select>
+                )}
                 <div className="provider-picker flex items-center gap-2">
                   {selectedTitle.summary.provider === "anilibria" && (
                     <button

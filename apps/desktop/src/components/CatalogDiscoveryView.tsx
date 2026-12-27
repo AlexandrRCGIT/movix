@@ -21,12 +21,15 @@ type Props = {
   bookmark: (item: TitleSummary) => void;
 };
 
-const defaults = { genres: [] as string[], status: 0, era: 0, length: 0, sort: 0 };
+const defaults = { genres: [] as string[], source: 0, status: 0, era: 0, length: 0, sort: 0 };
 type Filters = typeof defaults;
 function matches(t: TitleSummary, f: Filters) {
   const count = t.episodes_count ?? 0;
   const year = t.year ?? 0;
-  return (!f.status || (f.status === 1 ? t.status === "Онгоинг" : t.status === "Завершён")) &&
+  const ani = t.provider === "anilibria";
+  const kodik = !!t.kodik_id || t.provider === "kodik";
+  return (!f.source || (f.source === 1 ? ani : f.source === 2 ? kodik : ani && kodik)) &&
+    (!f.status || (f.status === 1 ? t.status === "Онгоинг" : t.status === "Завершён")) &&
     (!f.era || (f.era === 1 ? year >= 2020 : f.era === 2 ? year >= 2010 && year < 2020 : year > 0 && year < 2010)) &&
     (!f.length || (f.length === 1 ? t.format === "MOVIE" : f.length === 2 ? count >= 2 && count <= 13 :
       f.length === 3 ? count >= 14 && count <= 26 : count > 26)) &&
@@ -90,13 +93,14 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
     }
     return data;
   }, [titles, filters, preferences, favorites]);
+  const source = [l("Все источники","All sources"), "AniLibria", "Kodik", l("Оба","Both")];
   const status = en ? ["All", "Airing", "Completed"] : ["Все", "Выходят", "Завершены"];
   const era = en ? ["All years", "From 2020", "2010–2019", "Before 2010"] : ["Любой год", "С 2020", "2010–2019", "До 2010"];
   const length = en ? ["Any length", "Films", "2–13 episodes", "14–26 episodes", "27+ episodes"] :
     ["Любая длина", "Фильмы", "2–13 серий", "14–26 серий", "27+ серий"];
   const flip = (g: string) => change({genres: filters.genres.includes(g) ?
     filters.genres.filter(v => v !== g) : [...filters.genres, g]});
-  const active = filters.genres.length + Number(!!filters.era) + Number(!!filters.length) + Number(!!filters.status);
+  const active = Number(!!filters.source) + filters.genres.length + Number(!!filters.era) + Number(!!filters.length) + Number(!!filters.status);
   const featured = titles.filter(t => t.backdrop && t.synopsis).slice(0, 5);
   const hero = scope === "catalog" && !query && featured.length > 0 && featured[slide % featured.length];
   const heading = scope === "favorites" ? l("Избранное","Favorites") : scope === "watched" ?
@@ -109,9 +113,10 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
       <Bookmark size={17} fill={saved ? "currentColor" : "none"} />
     </button>;
   };
-  const choices = (field: "era" | "length" | "status", options: string[]) =>
+  const choices = (field: "era" | "length" | "source" | "status", options: string[]) =>
     options.map((label, index) => {
-      const n = titles.filter(t => matches(t, {...filters, [field]: index})).length;
+      const candidate = {...filters, [field]: index};
+      const n = titles.reduce((count, t) => count + Number(matches(t, candidate)), 0);
       return <button key={label} aria-pressed={filters[field] === index}
         onClick={() => change({[field]: index})}>{label} <small>{n}</small></button>;
     });
@@ -139,7 +144,7 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
       </div>}
     </section></div>}
     <div className="discover-head">
-      <h2>{heading} <span aria-live="polite">{result.length}{busy && !active && total > result.length ? " / " + total : ""}</span></h2>
+      <h2>{heading} <span aria-live="polite">{result.length}{busy ? "…" : ""}{busy && !active && total > result.length ? " / " + total : ""}</span></h2>
       <button className="filter-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <SlidersHorizontal size={15}/>{l("Фильтры","Filters")} {active || ""}</button>
       <select aria-label={l("Сортировка","Sort")} value={filters.sort} onChange={e => change({sort: +e.target.value})}>
@@ -156,6 +161,7 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
     </div>
     <div className="facets">
       {choices("status", status)}
+      {!expanded && !!filters.source && <button aria-pressed="true" onClick={() => change({source:0})}>{source[filters.source]}<X size={12}/></button>}
       {!expanded && !active && genres.slice(0,4).map(([g,n]) =>
         <button key={g} onClick={() => flip(g)}>{g}<small>{n}</small></button>)}
       {!expanded && (["era","length"] as const).map(field => !!filters[field] &&
@@ -166,6 +172,7 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
     </div>
     {filters.sort === 5 && <p className="text-sm text-white/60 mt-3">{l("Сначала похожие по жанрам на избранное и историю просмотра","Based on genres in your favorites and watch history")}</p>}
     {expanded && <section className="filter-sheet">
+      <div className="facets">{choices("source",source)}</div>
       <div className="facets">{choices("era",era)}</div>
       <div className="facets">{choices("length",length)}</div>
       <h3>{l("Жанры","Genres")} <small>{l("Совпадение по всем выбранным","Match all selected")}</small></h3>
@@ -184,13 +191,14 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
       {result.slice(0,limit).map(t => <article key={t.id}>
         <button className="title-link" onClick={() => showTitle(t.id)}>
           <div className="art">
-            {t.poster_url ? <img loading="lazy" decoding="async" alt="" src={cachedImageUrl(t.poster_url) ?? undefined} /> : <Film/>}
+            {t.poster_url ? <img loading="lazy" decoding="async" alt="" src={cachedImageUrl(t.poster_url) ?? undefined}
+              onError={e => { e.currentTarget.hidden = true; }} /> : <Film/>}
             {amount(t) && <span>{amount(t)}</span>}
           </div>
           <div className="caption">
             <h3 title={t.title_ru}>{t.title_ru}</h3>
             <p>{info(t)}</p>
-            {list && <p>{t.status} · {amount(t)}</p>}
+            {list && <p>{[t.provider === "kodik" ? "Kodik" : t.kodik_id ? "AniLibria + Kodik" : "AniLibria", t.status, amount(t)].filter(Boolean).join(" · ")}</p>}
           </div>
         </button>
         {save(t)}

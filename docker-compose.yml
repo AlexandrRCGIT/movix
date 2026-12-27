@@ -35,6 +35,9 @@ services:
       RUST_LOG: ${RUST_LOG:-movex_server=debug,tower_http=info}
     ports:
       - "${SERVER_PORT:-8080}:8080"
+    volumes:
+      - movex_catalog:/app/.movex
 
 volumes:
   movex_pg_data:
+  movex_catalog:

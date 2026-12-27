@@ -13,11 +13,12 @@ pub struct KodikState {
     pub token: Option<String>,
 }
 
-const KODIK_API_BASE: &str = "https://v1.kod-api.com";
+pub(crate) const KODIK_API_BASE: &str = "https://v1.kod-api.com";
 
 #[derive(Debug, Deserialize)]
 pub struct KodikSearchQuery {
     pub title: Option<String>,
+    pub id: Option<String>,
     pub shikimori_id: Option<String>,
     pub kinopoisk_id: Option<String>,
     pub types: Option<String>,
@@ -57,6 +58,9 @@ pub async fn search(
         ("limit", limit),
     ];
 
+    if let Some(id) = q.id {
+        params.push(("id", id));
+    }
     if let Some(title) = q.title.filter(|s| !s.trim().is_empty()) {
         params.push(("title", title));
     }
@@ -91,6 +95,15 @@ pub async fn search(
         .await
         .map_err(|e| AppError::Internal(format!("Invalid Kodik JSON: {}", e.without_url())))?;
 
+    let next = crate::catalog::next_cursor(&body).unwrap_or_default();
+    let mut body = body;
+    if let Some(map) = body.as_object_mut() {
+        map.remove("prev_page");
+        map.remove("next_page");
+        if !next.is_empty() {
+            map.insert("next".into(), Value::String(next));
+        }
+    }
     Ok(Json(body))
 }
 
@@ -136,5 +149,14 @@ pub async fn list(
         .await
         .map_err(|e| AppError::Internal(format!("Invalid Kodik JSON: {}", e.without_url())))?;
 
+    let next = crate::catalog::next_cursor(&body).unwrap_or_default();
+    let mut body = body;
+    if let Some(map) = body.as_object_mut() {
+        map.remove("prev_page");
+        map.remove("next_page");
+        if !next.is_empty() {
+            map.insert("next".into(), Value::String(next));
+        }
+    }
     Ok(Json(body))
 }

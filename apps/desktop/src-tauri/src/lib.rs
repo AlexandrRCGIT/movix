@@ -54,16 +54,29 @@ async fn search_anime(
 }
 
 #[tauri::command]
-async fn get_title_details(
+async fn title_bundle(
     state: State<'_, AppCoreState>,
     id: String,
-) -> Result<TitleDetails, String> {
-    state.provider.get_title_details(&id).await
+) -> Result<(TitleDetails, Vec<Episode>), String> {
+    state.provider.title_bundle(&id).await
 }
 
 #[tauri::command]
-async fn get_episodes(state: State<'_, AppCoreState>, id: String) -> Result<Vec<Episode>, String> {
-    state.provider.get_episodes(&id).await
+async fn unified_catalog(
+    state: State<'_, AppCoreState>,
+    server_url: String,
+) -> Result<String, String> {
+    state
+        .http
+        .get(format!("{}/api/catalog", server_url.trim_end_matches('/')))
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|_| "server_unavailable")?
+        .text()
+        .await
+        .map_err(|_| "provider_error".into())
 }
 
 #[tauri::command]
@@ -85,12 +98,16 @@ async fn kodik_search(
     state: State<'_, AppCoreState>,
     server_url: String,
     title: Option<String>,
+    material_id: Option<String>,
     shikimori_id: Option<String>,
     kinopoisk_id: Option<String>,
     types: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let url = format!("{}/api/kodik/search", server_url.trim_end_matches('/'));
     let mut query: Vec<(&str, String)> = Vec::new();
+    if let Some(id) = material_id {
+        query.push(("id", id));
+    }
     if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
         query.push(("title", t));
     }
@@ -712,8 +729,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             search_anime,
             discovery_page,
-            get_title_details,
-            get_episodes,
+            title_bundle,
+            unified_catalog,
             get_stream_sources,
             kodik_search,
             kodik_list,

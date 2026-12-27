@@ -1,4 +1,5 @@
 mod auth;
+mod catalog;
 mod config;
 mod error;
 mod routes;
@@ -35,6 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .build()?,
         token: config.kodik_api_token.take(),
     };
+    let catalog = catalog::Catalog::start(provider.clone());
     let app = Router::new()
         .route(
             "/health",
@@ -42,7 +44,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/kodik/search", get(routes::kodik::search))
         .route("/api/kodik/list", get(routes::kodik::list))
-        .with_state(provider);
+        .with_state(provider)
+        .route("/api/catalog", get(catalog::get_catalog))
+        .with_state(catalog);
 
     // A standalone desktop installation can run the provider without a database.
     if std::env::args().skip(1).any(|arg| arg == "--kodik-only") {

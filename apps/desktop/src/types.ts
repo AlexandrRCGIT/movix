@@ -1,4 +1,9 @@
 export interface TitleSummary {
+  shikimori_id?: string | null;
+  kinopoisk_id?: string | null;
+  kodik_id?: string;
+  aliases?: string[];
+  variants?: { id: string; title: string }[];
   backdrop?: string | null;
   format?: string | null;
   synopsis?: string | null;
@@ -82,6 +87,7 @@ export interface KodikSeason {
 }
 
 export interface KodikMaterialData {
+  anime_description?: string;
   title?: string;
   title_en?: string;
   description?: string;

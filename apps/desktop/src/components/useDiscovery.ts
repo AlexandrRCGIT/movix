@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { TitleSummary } from "../types";
 
-type Page = { titles: TitleSummary[]; pages: number; total: number };
+type Snapshot = { titles: TitleSummary[]; indexing: boolean; failed?: boolean };
 const cacheKey = "movex_discovery_v1";
 
 export function readLibrary(key: string): TitleSummary[] {
@@ -24,70 +24,59 @@ export function mergeTitles(...lists: TitleSummary[][]) {
   return [...unique.values()];
 }
 
-export function useDiscovery(query: string) {
-  const [library, setLibrary] = useState(() => readLibrary(cacheKey));
-  const [latest, setLatest] = useState<TitleSummary[]>([]);
-  const [matches, setMatches] = useState<TitleSummary[]>([]);
-  const [total, setTotal] = useState(0);
+function normalize(s: string) {
+  return s.toLowerCase().replaceAll("ё", "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+export function useDiscovery(query: string, serverUrl: string) {
+  const [all, setAll] = useState<TitleSummary[]>(() => readLibrary(cacheKey));
   const [indexing, setIndexing] = useState(true);
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState(false);
-  const cached = useRef(library);
-  useEffect(() => {
-    let disposed = false;
-    const fetchPage = (page: number) => invoke<Page>("discovery_page", { page });
-    setFailed(false);
-    setIndexing(true);
-    void fetchPage(0).then(result => {
-      if (!disposed) setLatest(result.titles);
-    }).catch(() => {});
-    void (async () => {
-      if (!revision && cached.current.length &&
-        Date.now() - Number(localStorage.getItem(cacheKey + "_time")) < 6 * 3600000) return;
-      let entries: TitleSummary[] = [];
-      for (let page = 1; !disposed; page++) {
-        const batch = await fetchPage(page);
-        if (disposed) return;
-        setTotal(batch.total);
-        entries = mergeTitles(entries, batch.titles);
-        if (!cached.current.length && (page === 1 || page % 4 === 0)) setLibrary(entries);
-        if (page >= batch.pages || !batch.titles.length) break;
-        await new Promise(resolve => setTimeout(resolve, 350));
-      }
-      if (!disposed) {
-        setLibrary(entries);
-        cached.current = entries;
-        try {
-          localStorage.setItem(cacheKey, JSON.stringify(entries));
-          localStorage.setItem(cacheKey + "_time", String(Date.now()));
-        } catch { /* Still usable in memory. */ }
-      }
-    })().catch(() => { if (!disposed) setFailed(true); })
-      .finally(() => { if (!disposed) setIndexing(false); });
-    return () => { disposed = true; };
-  }, [revision]);
 
   useEffect(() => {
-    setMatches([]);
-    setSearchError(false);
-    setSearching(!!query);
-    if (!query) return;
     let disposed = false;
-    const id = setTimeout(() => {
-      void invoke<TitleSummary[]>("search_anime", { query }).then(list => {
-        if (!disposed) setMatches(list);
-      }).catch(() => { if (!disposed) setSearchError(true); })
-        .finally(() => { if (!disposed) setSearching(false); });
-    }, 320);
-    return () => { disposed = true; clearTimeout(id); };
-  }, [query, revision]);
-  const all = mergeTitles(latest, library);
-  const search = query.toLowerCase();
-  const local = all.filter(t => (t.title_ru + " " + (t.title_en ?? "")).toLowerCase().includes(search));
-  const byId = new Map(all.map(t => [t.id, t]));
-  const titles = query ? mergeTitles(local, matches.map(t => byId.get(t.id) ?? t)) : all;
-  return { titles, all, total, indexing, searching, failed: failed || searchError,
+    let timer: ReturnType<typeof setTimeout>;
+    let received = false;
+    async function refresh() {
+      try {
+        const snapshot: Snapshot = JSON.parse(await invoke<string>("unified_catalog", { serverUrl }));
+        if (disposed) return;
+        if (!Array.isArray(snapshot.titles)) throw new Error("Invalid catalog");
+        if (snapshot.titles.length) {
+          received = true;
+          setAll(snapshot.titles);
+        }
+        setIndexing(snapshot.indexing);
+        setFailed(!!snapshot.failed);
+        const delay = snapshot.failed ? 60000 : snapshot.indexing ? (received ? 22000 : 1500) : 6 * 3600000;
+        timer = setTimeout(refresh, delay);
+      } catch {
+        if (disposed) return;
+        setFailed(true);
+        setIndexing(false);
+        timer = setTimeout(refresh, 60000);
+        // Keep the latest releases available with a legacy or offline backend.
+        if (!received) {
+          received = true;
+          try {
+            const page = await invoke<Snapshot>("discovery_page", { page: 0 });
+            if (!disposed) setAll(current => current.length ? current : page.titles);
+          } catch { /* The retry action remains available. */ }
+        }
+      }
+    }
+    setIndexing(true);
+    timer = setTimeout(refresh, 200);
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [revision, serverUrl]);
+
+  const searchIndex = useMemo(() => all.map(t =>
+    normalize([t.title_ru, t.title_en, ...(t.aliases ?? [])].join(" "))), [all]);
+  const titles = useMemo(() => {
+    const words = normalize(query).split(" ").filter(Boolean);
+    return words.length ? all.filter((_, i) => words.every(w => searchIndex[i].includes(w))) : all;
+  }, [query, all, searchIndex]);
+  return { titles, all, total: all.length, indexing, searching: indexing, failed,
     retry: () => setRevision(n => n + 1) };
 }
