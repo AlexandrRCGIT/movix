@@ -25,6 +25,7 @@ import type { Episode } from "../types";
 import { cachedImageUrl } from "../imageCache";
 import "./PlayerOverlay.css";
 import { usePlayer } from "./usePlayer";
+import { KodikFrame } from "./KodikFrame";
 
 export interface VoiceoverOption {
   id: string;
@@ -32,6 +33,7 @@ export interface VoiceoverOption {
 }
 
 interface PlayerOverlayProps {
+  onStarted?: () => void;
   actionAt?: number;
   titleId: string;
   titleName: string;
@@ -63,6 +65,7 @@ interface PlayerOverlayProps {
     playNow: string;
     retry: string;
     playbackError: string;
+    regionError?: string;
   };
 }
 
@@ -79,6 +82,7 @@ function formatTime(sec: number): string {
 }
 
 export function PlayerOverlay({
+  onStarted,
   actionAt,
   titleId,
   titleName,
@@ -114,8 +118,9 @@ export function PlayerOverlay({
 
   const hideTimerRef = useRef<number | null>(null);
   const advanced = useRef(false);
+  const recorded = useRef(false);
   const { state, setState, error, setError, sources, selectedQuality, current, pause, seek,
-    closePlayer, switchQuality, retry } = usePlayer(titleId, episode, actionAt, controlsVisible || playlistOpen,
+    closePlayer, switchQuality, retry, embed, embedTime } = usePlayer(titleId, episode, actionAt, controlsVisible || playlistOpen,
     () => {
       if (autoplayEnabled && hasNextEpisode) setNextCountdown(5);
     }, () => {
@@ -126,6 +131,12 @@ export function PlayerOverlay({
       setControlsVisible(true);
     }, labels.playbackError);
   const prebuffering = ["loading", "restoring", "waiting"].includes(state.phase);
+  useEffect(() => {
+    if (!recorded.current && state.phase === "playing" && state.video_ready) {
+      recorded.current = true;
+      onStarted?.();
+    }
+  }, [state.phase, state.video_ready, onStarted]);
   const fill = Math.min(1, state.cache_duration_sec / (state.target_sec || 3));
   const lastSeekSentRef = useRef<number>(0);
   const lastNonZeroVolumeRef = useRef<number>(100);
@@ -218,6 +229,7 @@ export function PlayerOverlay({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (embed && e.code !== "Escape" && e.code !== "KeyF") return;
       if (e.altKey || e.ctrlKey || e.metaKey || e.target instanceof HTMLSelectElement) return;
       if (e.code === "Space" && e.target instanceof HTMLElement &&
         (e.target === playlistToggle.current || e.target.closest("#player-episodes"))) return;
@@ -346,8 +358,15 @@ export function PlayerOverlay({
   useEffect(() => {
     if (state.video_ready && !prebuffering) setRevealed(true);
   }, [state.video_ready, prebuffering]);
-  const showChrome = !revealed || controlsVisible || state.paused || playlistOpen || !!error;
+  const showChrome = !!embed || !revealed || controlsVisible || state.paused || playlistOpen || !!error;
   const preview = cachedImageUrl(episode.preview_url);
+  const alternate = episode.kodik_embed_url && onChangeVoiceover &&
+    voiceovers.some(v => v.id === "anilibria") ? (
+      <button type="button" className="shrink-0 rounded-full bg-white px-4 py-2 text-xs font-semibold text-black cursor-pointer"
+        onClick={() => onChangeVoiceover("anilibria")}>
+        AniLibria · {labels.episode} {episode.number}
+      </button>
+    ) : null;
 
   return (
     <div
@@ -392,6 +411,16 @@ export function PlayerOverlay({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {embed && <>
+            {alternate}
+            <button type="button" className="text-sm cursor-pointer" onClick={retry}>Kodik · {labels.retry}</button>
+            {voiceovers.length > 1 && onChangeVoiceover && (
+              <select aria-label={labels.voiceover} className="max-w-36 rounded-lg bg-zinc-800 p-1 text-xs"
+                value={activeVoiceoverId} onChange={e => onChangeVoiceover(e.target.value)}>
+                {voiceovers.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
+              </select>
+            )}
+          </>}
           {sources.length > 0 && (
             <select
               value={selectedQuality}
@@ -450,7 +479,13 @@ export function PlayerOverlay({
           }}
           className="flex-1 flex items-center justify-center relative bg-transparent"
         >
-          {(!revealed || prebuffering || state.buffering) && !error && (
+          {embed && <KodikFrame key={embed} src={embed} onTime={embedTime}
+            onStarted={() => {
+              if (!recorded.current) onStarted?.();
+              recorded.current = true;
+            }}
+            onEnd={() => { if (autoplayEnabled && hasNextEpisode) setNextCountdown(5); }} />}
+          {!embed && (!revealed || prebuffering || state.buffering) && !error && (
             <div
               onClick={(e) => e.stopPropagation()}
               className="player-loading"
@@ -485,11 +520,14 @@ export function PlayerOverlay({
           {error && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="px-4 py-3 rounded-xl bg-dark-error-container/90 border border-dark-error/40 text-[13px] text-dark-on-error-container backdrop-blur-xl shadow-xl"
+              className="max-w-md px-6 py-5 rounded-2xl bg-black/70 text-sm text-center text-white backdrop-blur-xl shadow-xl"
             >
-              {error}
-              <button className="ml-4 underline" onClick={retry}>{labels.retry}</button>
-              <button className="ml-4 underline" onClick={handleClose}>{labels.back}</button>
+              <p>{error === "kodik_region" ? labels.regionError ?? labels.playbackError : error}</p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-4">
+                {alternate}
+                <button className="cursor-pointer hover:underline" onClick={retry}>{labels.retry}</button>
+                <button className="cursor-pointer hover:underline" onClick={handleClose}>{labels.back}</button>
+              </div>
             </div>
           )}
 
@@ -606,7 +644,7 @@ export function PlayerOverlay({
       </div>
 
       {/* Bottom Apple TV+ Translucent Player HUD Controls */}
-      <footer
+      {!embed && <footer
         className={`relative px-6 pb-5 pt-2 ${
           showChrome ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
@@ -822,7 +860,7 @@ export function PlayerOverlay({
           </div>
 
         </div>
-      </footer>
+      </footer>}
     </div>
   );
 }

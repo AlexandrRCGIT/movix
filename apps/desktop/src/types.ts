@@ -1,4 +1,7 @@
 export interface TitleSummary {
+  backdrop?: string | null;
+  format?: string | null;
+  synopsis?: string | null;
   id: string;
   provider: string;
   title_ru: string;

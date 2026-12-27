@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { kodikPlayerUrl } from "./KodikFrame";
 import type { Episode, PlayerStateDto, StreamSource } from "../types";
 
 const initial: PlayerStateDto = {
@@ -17,6 +18,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
   visible: boolean, onEnd: () => void, onReset: () => void, failure: string) {
   const [state, setState] = useState(initial);
   const [error, setError] = useState<string | null>(null);
+  const [embed, setEmbed] = useState<string | null>(null);
   const [sources, setSources] = useState<StreamSource[]>([]);
   const [selectedQuality, setSelectedQuality] = useState("");
   const [request, setRequest] = useState<{ source?: StreamSource; at: number; actionAt?: number }>();
@@ -55,6 +57,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
       position_sec: pending.current.resume, preset: current.current.preset, volume: current.current.volume, speed: current.current.speed };
     setState(current.current);
     callbacks.current.onReset();
+    setEmbed(null);
     setError(null);
     if (!source) setSources([]);
     let sequence = -1;
@@ -77,11 +80,19 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
       void invoke("player_stop", { sessionId: id }).catch(() => {});
     };
     close.current = stop;
-    const fail = () => {
+    const fail = (reason?: unknown) => {
       if (!active()) return;
       mark.current("error");
-      setError(callbacks.current.failure);
       stop();
+      if (reason === "kodik_region") {
+        setError("kodik_region");
+        return;
+      }
+      const fallback = kodikPlayerUrl(episode.kodik_embed_url, pending.current.resume);
+      if (fallback) {
+        setSources([]);
+        setEmbed(fallback);
+      } else setError(callbacks.current.failure);
     };
     const timeout = window.setTimeout(fail, 15000);
     const receive = (next: PlayerStateDto) => {
@@ -202,7 +213,11 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
       });
   }
   return {
-    state, setState, error, setError, sources, selectedQuality, current, pause, seek,
+    state, setState, error, setError, sources, selectedQuality, current, pause, seek, embed,
+    embedTime: (seconds: number, duration: boolean) => {
+      if (!duration) pending.current.resume = seconds;
+      setState(previous => duration ? { ...previous, duration_sec: seconds } : { ...previous, position_sec: seconds });
+    },
     closePlayer: () => { mark.current("close"); close.current(); },
     switchQuality: (quality: string) => {
       const source = sources.find(s => s.quality === quality);

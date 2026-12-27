@@ -53,7 +53,11 @@ impl PlayerController {
 }
 `);
 fs.appendFileSync(path.join(dir,native+"player/mod.rs"),fs.readFileSync(path.join(tools,"observer.rs")));
-edit("src/App.tsx", s => s.replace("    loadLatest();", `
+const discovery = fs.existsSync(path.join(dir, "src/components/useDiscovery.ts"));
+if (discovery) {
+  edit("src/components/useDiscovery.ts", s => s.replace("    let disposed = false;", "    return; let disposed = false;"));
+}
+edit("src/App.tsx", s => s.replace(discovery ? "    const onKeyDown = (e: KeyboardEvent) => {" : "    loadLatest();", `
     const format = document.documentElement.dataset.fixture;
     if (!format) return;
     setSelectedTitle({
@@ -62,7 +66,7 @@ edit("src/App.tsx", s => s.replace("    loadLatest();", `
       description: "H.264 / 1080p / 25 fps", age_rating: null, type_label: null
     });
     setEpisodes([{ id: format, number: 1, name: null, preview_url: null, duration_sec: 690, skips: null,
-      stream_url: "http://127.0.0.1:17841/sample." + format }]);`)
+      stream_url: "http://127.0.0.1:17841/sample." + format }]);` + (discovery ? "\n    const onKeyDown = (e: KeyboardEvent) => {" : ""))
     .replace('      onClick={onClick}\n      className="group relative aspect-video','      data-play-fixture="yes" onClick={onClick}\n      className="group relative aspect-video'));
 const hook = path.join(dir,"src/components/usePlayer.ts");
 if (fs.existsSync(hook)) {

@@ -3,6 +3,15 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot
 $desktop = Join-Path $root "target\release\movex-desktop.exe"
 $server = Join-Path $root "target\debug\movex-server.exe"
+$edition = Join-Path $root "target\edition\release\movex-desktop.exe"
+if ((Test-Path -LiteralPath $edition) -and (!(Test-Path -LiteralPath $desktop) -or
+    (Get-Item -LiteralPath $edition).LastWriteTimeUtc -gt (Get-Item -LiteralPath $desktop).LastWriteTimeUtc)) {
+    $desktop = $edition
+}
+if (Test-Path -LiteralPath (Join-Path $root "movex-desktop.exe")) {
+    $desktop = Join-Path $root "movex-desktop.exe"
+    $server = Join-Path $root "movex-server.exe"
+}
 if (!(Test-Path -LiteralPath $desktop)) { throw "Build movex-desktop in release mode first." }
 
 function Test-MoveXHealth {

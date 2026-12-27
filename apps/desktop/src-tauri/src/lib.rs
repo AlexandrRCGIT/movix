@@ -31,6 +31,14 @@ struct AppCoreState {
 }
 
 #[tauri::command]
+async fn discovery_page(
+    state: State<'_, AppCoreState>,
+    page: u32,
+) -> Result<serde_json::Value, String> {
+    state.provider.discovery(page).await
+}
+
+#[tauri::command]
 async fn search_anime(
     state: State<'_, AppCoreState>,
     query: Option<String>,
@@ -703,6 +711,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             search_anime,
+            discovery_page,
             get_title_details,
             get_episodes,
             get_stream_sources,

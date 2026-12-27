@@ -67,6 +67,7 @@ export const dictionaries = {
       playNow: "Смотреть сейчас",
       retry: "Повторить",
       playbackError: "Не удалось загрузить видео",
+      regionError: "Kodik не разрешает просмотр этой серии в вашем регионе.",
     },
     watchParty: {
       title: "Совместный просмотр",
@@ -155,6 +156,7 @@ export const dictionaries = {
       playNow: "Play now",
       retry: "Retry",
       playbackError: "Unable to load video",
+      regionError: "Kodik does not allow playback of this episode in your region.",
     },
     watchParty: {
       title: "Watch Party",

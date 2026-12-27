@@ -26,7 +26,89 @@ pub struct AniLibriaProvider {
     client: Client,
 }
 
+#[derive(Serialize)]
+pub struct DiscoveryItem {
+    #[serde(flatten)]
+    summary: TitleSummary,
+    backdrop: Option<String>,
+    format: Option<String>,
+    synopsis: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ReleasePage {
+    data: Vec<ApiRelease>,
+    meta: PageMeta,
+}
+
+#[derive(Deserialize)]
+struct PageMeta {
+    pagination: Pagination,
+}
+
+#[derive(Deserialize)]
+struct Pagination {
+    total_pages: u32,
+    total: u32,
+}
+
 impl AniLibriaProvider {
+    pub async fn discovery(&self, page: u32) -> Result<serde_json::Value, String> {
+        let url = if page == 0 {
+            format!("{API_BASE}/anime/releases/latest?limit=50")
+        } else {
+            format!("{API_BASE}/anime/catalog/releases?limit=50&page={page}")
+        };
+        let response = self
+            .client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(12))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| e.to_string())?;
+        let (items, pages, total) = if page == 0 {
+            (
+                response
+                    .json::<Vec<ApiRelease>>()
+                    .await
+                    .map_err(|e| e.to_string())?,
+                0,
+                0,
+            )
+        } else {
+            let result: ReleasePage = response.json().await.map_err(|e| e.to_string())?;
+            (
+                result.data,
+                result.meta.pagination.total_pages,
+                result.meta.pagination.total,
+            )
+        };
+        let titles: Vec<_> = items
+            .into_iter()
+            .map(|mut r| {
+                let format = r.release_type.take().and_then(|v| v.value);
+                let backdrop = r
+                    .latest_episode
+                    .take()
+                    .and_then(|e| e.preview)
+                    .and_then(|p| Self::resolve_asset(p.optimized.and_then(|o| o.src).or(p.src)));
+                let synopsis = if page == 0 {
+                    r.description.take()
+                } else {
+                    None
+                };
+                DiscoveryItem {
+                    summary: Self::map_summary(r),
+                    format,
+                    backdrop,
+                    synopsis,
+                }
+            })
+            .collect();
+        Ok(serde_json::json!({"titles": titles, "pages": pages, "total": total}))
+    }
+
     pub fn new() -> Self {
         Self {
             client: Client::new(),
@@ -89,7 +171,10 @@ impl AnimeProvider for AniLibriaProvider {
         let limit = filter.limit.unwrap_or(20);
 
         let url = if let Some(q) = filter.query.filter(|q| !q.trim().is_empty()) {
-            format!("{API_BASE}/app/search/releases?query={}", urlencoding_simple(&q))
+            format!(
+                "{API_BASE}/app/search/releases?query={}",
+                urlencoding_simple(&q)
+            )
         } else {
             format!("{API_BASE}/anime/releases/latest?limit={limit}")
         };
@@ -124,7 +209,11 @@ impl AnimeProvider for AniLibriaProvider {
         let description = r.description.clone();
         let age_rating = r.age_rating.as_ref().and_then(|a| a.label.clone());
         let type_label = r.release_type.as_ref().and_then(|t| t.description.clone());
-        let shikimori_id = r.shikimori.as_ref().and_then(|s| s.id).map(|id| id.to_string());
+        let shikimori_id = r
+            .shikimori
+            .as_ref()
+            .and_then(|s| s.id)
+            .map(|id| id.to_string());
         let mut summary = Self::map_summary(r);
         if summary.episodes_count.is_none() {
             summary.episodes_count = None;
@@ -274,6 +363,7 @@ fn urlencoding_simple(input: &str) -> String {
 
 #[derive(Deserialize)]
 struct ApiRelease {
+    latest_episode: Option<LatestEpisode>,
     id: u64,
     name: ApiName,
     year: Option<i32>,
@@ -289,6 +379,11 @@ struct ApiRelease {
     genres: Option<Vec<ApiGenre>>,
     episodes: Option<Vec<ApiEpisode>>,
     torrents: Option<Vec<ApiTorrent>>,
+}
+
+#[derive(Deserialize)]
+struct LatestEpisode {
+    preview: Option<ApiPoster>,
 }
 
 #[derive(Deserialize)]
@@ -366,4 +461,35 @@ struct ApiEpisode {
 struct ApiSkipRange {
     start: Option<f64>,
     stop: Option<f64>,
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_parses_page_and_filter_metadata() {
+        let mut page: ReleasePage = serde_json::from_value(serde_json::json!({
+            "meta": {"pagination":{"total": 53, "total_pages": 2}},
+            "data": [{"id":42, "name":{"main":"Тест"}, "genres":[{"name":"Драма"}],
+                "year":2024,"episodes_total":12,"is_ongoing":true,
+                "type":{"value":"TV"},"latest_episode":{"preview":{"src":"/frame.jpg"}}}]
+        }))
+        .unwrap();
+        assert_eq!(page.meta.pagination.total_pages, 2);
+        let release = page.data.pop().unwrap();
+        assert!(release.latest_episode.is_some());
+        let title = AniLibriaProvider::map_summary(release);
+        assert_eq!(title.genres, ["Драма"]);
+        assert_eq!(title.status.as_deref(), Some("Онгоинг"));
+        assert_eq!(title.episodes_count, Some(12));
+    }
+
+    #[test]
+    fn missing_previews_and_genres_do_not_break_results() {
+        let release: ApiRelease = serde_json::from_str(r#"{"id":7,"name":{"main":"A"}}"#).unwrap();
+        let title = AniLibriaProvider::map_summary(release);
+        assert!(title.genres.is_empty());
+        assert_eq!(title.poster_url, None);
+    }
 }
