@@ -135,12 +135,6 @@ impl App {
         let url = string(&t["poster_url"]);
         if let Some(art) = self.artwork_view(&[url, string(&t["backdrop"])], w, h, radius) {
             art
-        } else if matches!(self.images.get(url), Some(Artwork::Loading)) {
-            container(space())
-                .width(w)
-                .height(h)
-                .style(move |_| panel(color!(0x25252b), radius))
-                .into()
         } else {
             container(glyph(
                 "M3 4h18v16H3z M3 16l5-5 5 5 3-3 5 5 M16 9a1 1 0 1 1-2 0 1 1 0 1 1 2 0",
@@ -506,15 +500,15 @@ impl App {
             .on_press_maybe((!on).then_some(Msg::Layout))
             .style(|_, s| surface(Color::TRANSPARENT, FG, 9., s))
         };
+        let t = self.motion.layout.value(self.list_mode);
+        let edge = t.clamp(0., 1.);
         let indicator = container(
             container(space())
-                .width(37)
+                .width(37. - 30. * (t - edge).abs())
                 .height(29)
                 .style(|_| panel(Color::WHITE.scale_alpha(0.137), 9.)),
         )
-        .padding(padding::left(
-            37. * self.motion.layout.value(self.list_mode),
-        ))
+        .padding(padding::left(37. * edge + 30. * (t - edge).max(0.)))
         .width(74);
         let layouts = container(stack![
             indicator,
@@ -789,19 +783,22 @@ impl App {
             + self.filters.genres.len();
         let total = self.meta["total"].as_u64().unwrap_or_default();
         let mut body = column![space().height(8)].width(Fill).max_width(1550);
-        if self.offset == 0 && self.queries[0].is_empty() && active == 0 && !self.expanded {
+        let reveal = self.motion.filters.value();
+        if self.offset == 0 && self.queries[0].is_empty() && active == 0 && reveal < 1. {
+            let mut promo = column![].width(Fill);
             if let Some(hero) = self.feature(width) {
-                body = body.push(hero);
+                promo = promo.push(hero);
             }
             if let Some(r) = self
                 .records(true)
                 .into_iter()
                 .find(|r| !r["progress"].is_null() && r["progress"]["watched"] != true)
             {
-                body = body
+                promo = promo
                     .push(space().height(16))
                     .push(self.personal(r, true, true));
             }
+            body = body.push(motion::fold(promo, 1. - reveal, !self.expanded));
         }
         body = body
             .push(space().height(28))
@@ -814,8 +811,12 @@ impl App {
                 "Based on genres in your favorites and watch history",
             )));
         }
-        if self.expanded {
-            body = body.push(space().height(14)).push(self.filter_view(total));
+        if self.motion.filters.visible() {
+            body = body.push(motion::fold(
+                column![space().height(14), self.filter_view(total)],
+                reveal,
+                self.expanded,
+            ));
         }
         if self.syncing || self.status.error.is_some() || self.status.revision.is_none() {
             body = body.push(space().height(22)).push(self.sync_note());
@@ -846,10 +847,7 @@ impl App {
         let mut grid = Column::new().spacing(vertical);
         if self.loading && self.titles.is_empty() {
             let block = |width: f32, height: f32, radius: f32| {
-                container(space())
-                    .width(width)
-                    .height(height)
-                    .style(move |_| panel(color!(0x222228), radius))
+                motion::loading::shimmer(width, height, radius, false)
             };
             for _ in 0..if self.list_mode { 3 } else { 1 } {
                 let mut line = Row::new().spacing(gap);

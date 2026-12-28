@@ -85,8 +85,8 @@ pub struct Video {
     pub state: PlayerStateDto,
     pub failed: bool,
     pub prefs: Prefs,
-    pub playlist: bool,
-    pub playlist_since: Instant,
+    pub loading_since: Instant,
+    pub drawer: motion::Spring,
     pub query: String,
     pub muted: bool,
     pub cover: bool,
@@ -126,8 +126,8 @@ impl Default for Video {
             state: Default::default(),
             failed: false,
             prefs: Prefs::default(),
-            playlist: false,
-            playlist_since: Instant::now(),
+            loading_since: Instant::now(),
+            drawer: Default::default(),
             query: String::new(),
             muted: false,
             cover: true,
@@ -186,11 +186,12 @@ impl Video {
         self.chapters = chapters;
         self.timeline = Timeline::default();
         self.voice_resume = None;
-        self.playlist = false;
+        self.drawer = Default::default();
         self.query.clear();
         self.notice = None;
     }
     fn reset(&mut self) {
+        self.loading_since = Instant::now();
         if self.open {
             let _ = self.player.stop(self.generation);
         }
@@ -224,7 +225,7 @@ impl Video {
         self.failed = result.is_err();
     }
     pub fn chrome(&self) -> bool {
-        self.playlist
+        self.drawer.visible()
             || self.scrub.is_some()
             || self.notice.is_some()
             || self.state.eof_reached
@@ -285,16 +286,18 @@ impl App {
         if !matches!(c, Tick | Frame(..) | ChaptersLoaded(..)) {
             v.last_input = std::time::Instant::now();
         }
+        if matches!(c, Tick) {
+            v.drawer.finish(Instant::now());
+        }
         if matches!(c, Wake) {
             return Task::none();
         }
         v.order += 1;
         match c {
             Playlist if v.episode.is_some() => {
-                v.playlist = !v.playlist;
-                v.playlist_since = Instant::now();
-                v.query.clear();
-                if v.playlist {
+                v.drawer.to(!v.drawer.open);
+                if v.drawer.open {
+                    v.query.clear();
                     let y = v.episode.unwrap_or(0).saturating_sub(2) as f32 * 48.;
                     return Task::batch([
                         operation::focus("search"),
@@ -499,6 +502,7 @@ impl App {
                 v.reset();
                 v.new_episode(Chapters::default());
                 self.menu = None;
+                self.motion.menu = Default::default();
                 v.open = false;
                 v.episode = None;
                 v.streams.clear();

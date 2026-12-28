@@ -198,11 +198,15 @@ impl App {
             let (mut x, mut w) = self.tab_bounds(self.page);
             if let Some((from, start)) = self.tab_motion {
                 let (old_x, old_w) = self.tab_bounds(from);
-                let left = (1. - start.elapsed().as_secs_f32() / 0.26)
-                    .clamp(0., 1.)
-                    .powi(3);
+                let t = (start.elapsed().as_secs_f32() / 0.26).min(1.);
+                let left = (1. - t).powi(3);
                 x += (old_x - x) * left;
                 w += (old_w - w) * left;
+                // Stretch briefly, then settle inside the target tab.
+                let stretch = 8. * (t * std::f32::consts::TAU).sin() * (1. - t);
+                let (last, last_width) = self.tab_bounds(History);
+                w += stretch;
+                x = (x - stretch * 0.5).clamp(0., last + last_width - w);
             }
             tabs = tabs.push_under(row![
                 space().width(x),
@@ -283,14 +287,22 @@ impl App {
         let right = row![search, profile, settings, locale]
             .align_y(Center)
             .spacing(8);
-        container(
+        let header = container(
             row![brand, space().width(Fill), tabs, space().width(Fill), right].align_y(Center),
         )
         .padding([0, 24])
         .center_y(66)
         .width(Fill)
-        .style(|_| panel(color!(0x121216), 0.))
-        .into()
+        .style(|_| panel(color!(0x121216), 0.));
+        let mut layers = iced::widget::stack![header];
+        if let Some(start) = self.motion.detail_started {
+            layers = layers.push(
+                container(motion::loading::bar(start, self.motion.detail_done))
+                    .align_bottom(Fill)
+                    .width(Fill),
+            );
+        }
+        layers.into()
     }
     // Keep the existing fallback visible until the higher-priority image has faded in.
     fn artwork_view(
@@ -315,7 +327,14 @@ impl App {
             Artwork::Ready(art, start) => Some((art, start)),
             _ => None,
         });
-        let (art, start) = available.next()?;
+        let pending = urls
+            .iter()
+            .filter_map(|url| self.images.get(*url))
+            .find(|art| !matches!(art, Artwork::Failed))
+            .is_some_and(|art| matches!(art, Artwork::Loading));
+        let Some((art, start)) = available.next() else {
+            return pending.then(|| motion::loading::shimmer(width, height, radius, false));
+        };
         let layer = |a: &Allocation| {
             image(a.handle().clone())
                 .width(width)
@@ -324,6 +343,15 @@ impl App {
                 .border_radius(radius)
         };
         let opacity = motion::opacity(*start);
+        if pending {
+            return Some(
+                iced::widget::stack![
+                    layer(art).opacity(opacity * strength),
+                    motion::loading::shimmer(width, height, radius, true)
+                ]
+                .into(),
+            );
+        }
         if opacity >= 1. || strength < 1. {
             return Some(layer(art).opacity(opacity * strength).into());
         }

@@ -39,10 +39,11 @@ impl App {
                 .style(|_| panel(Color::WHITE, 9.));
             let t = self.motion.switch(setting, on);
             let track = container(thumb)
-                .padding(iced::Padding::from(3).left(3. + 12. * t))
+                .padding(iced::Padding::from(3).left(3. + 12. * t).right(1.))
                 .width(30)
                 .height(18)
                 .style(move |_| {
+                    let t = t.clamp(0., 1.);
                     let off = color!(0x555b64);
                     let on = color!(0x2786ed);
                     panel(
@@ -321,6 +322,8 @@ impl App {
             });
         trigger
             .with_popup(Popup {
+                reveal: self.motion.menu.value(),
+                closing: !self.motion.menu.open,
                 body: body.into(),
                 width: 318.,
                 actions,

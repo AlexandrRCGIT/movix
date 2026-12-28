@@ -508,17 +508,19 @@ impl App {
     fn update(&mut self, msg: Msg) -> Work {
         if matches!(
             msg,
-            Msg::Page(_)
-                | Msg::Resize(_)
-                | Msg::Open(..)
-                | Msg::Back
-                | Msg::CloseMenu
-                | Msg::Pick(_)
+            Msg::Page(_) | Msg::Resize(_) | Msg::Open(..) | Msg::Back
         ) {
             self.menu = None;
+            self.motion.menu = Default::default();
+        } else if matches!(msg, Msg::CloseMenu | Msg::Pick(_)) {
+            self.motion.menu.to(false);
         }
         match msg {
             Msg::ShowMenu(kind, current) => {
+                if self.menu.as_ref().is_some_and(|s| s.kind != kind) {
+                    self.motion.menu = Default::default();
+                }
+                self.motion.menu.to(true);
                 self.menu = Some(view::select::Selection {
                     kind,
                     current,
@@ -544,11 +546,8 @@ impl App {
             }
             Msg::Pick(action) => return self.update(*action),
             Msg::ReturnToMenu => {
-                if let Some(menu) = self.menu.take() {
-                    return Task::batch([
-                        self.update(Msg::CloseMenu),
-                        operation::focus(menu.kind.id()),
-                    ]);
+                if let Some(kind) = self.menu.as_ref().map(|m| m.kind) {
+                    return Task::batch([self.update(Msg::CloseMenu), operation::focus(kind.id())]);
                 }
             }
             Msg::CloseMenu => {
@@ -559,6 +558,9 @@ impl App {
             Msg::Key(k) => return self.key(k),
             Msg::MotionFrame => {
                 self.motion.finish_frame(std::time::Instant::now());
+                if !self.motion.menu.visible() {
+                    self.menu = None;
+                }
                 if self
                     .tab_motion
                     .is_some_and(|(_, time)| time.elapsed() >= Duration::from_millis(260))
@@ -655,6 +657,8 @@ impl App {
                 self.data_info = false;
                 self.reveal = false;
                 self.opening += 1;
+                self.motion.detail_started = None;
+                self.motion.detail_done = None;
                 self.selected = Value::Null;
                 self.detail = Value::Null;
                 self.files = None;
@@ -676,13 +680,15 @@ impl App {
                 self.data_info = false;
                 self.reveal = false;
             }
-            Msg::Back if self.video.open && self.video.playlist => {
+            Msg::Back if self.video.open && self.video.drawer.open => {
                 return self.control(Control::Playlist)
             }
             Msg::Back if self.video.full => return self.control(Control::Fullscreen),
             Msg::Back if self.video.open => return self.control(Control::Stop),
             Msg::Back if !self.selected.is_null() => return self.update(Msg::Page(self.page)),
-            Msg::Back if self.expanded && self.page == Page::Catalog => self.expanded = false,
+            Msg::Back if self.expanded && self.page == Page::Catalog => {
+                return self.update(Msg::Filters)
+            }
             Msg::Back => return self.update(Msg::Page(Page::Catalog)),
             Msg::Dismiss => self.error = None,
             Msg::Sync(mode) if !self.syncing => {
@@ -741,7 +747,10 @@ impl App {
                 self.list_mode = !self.list_mode;
                 self.motion.layout.to(self.list_mode);
             }
-            Msg::Filters => self.expanded = !self.expanded,
+            Msg::Filters => {
+                self.expanded = !self.expanded;
+                self.motion.filters.to(self.expanded);
+            }
             Msg::Filter(i, v) => {
                 self.filters.choices[i] = v;
                 return self.refresh(false);
@@ -831,6 +840,8 @@ impl App {
                 }
             }
             Msg::Open(t, resume) => {
+                self.motion.detail_started = Some(std::time::Instant::now());
+                self.motion.detail_done = None;
                 self.opening += 1;
                 let id = self.opening;
                 self.images.retain(|url, _| {
@@ -858,34 +869,39 @@ impl App {
                     ),
                 ]);
             }
-            Msg::Detail(id, resume, result) if id == self.opening => match result {
-                Ok(v) if !v.is_null() => {
-                    self.tracks = tracks(&v, &self.server);
-                    self.detail = v;
-                    let p = &self.record(string(&self.selected["id"]))["progress"];
-                    if let Some((idx, ep)) = self.tracks.iter().enumerate().find_map(|(i, t)| {
-                        t.episodes
-                            .iter()
-                            .position(|e| {
-                                e.label == number(&p["episode"])
-                                    && e.season == number(&p["season"])
-                                    && e.provider == p["provider"]
-                                    && e.voice == p["voice"]
-                                    && (e.provider == "kodik"
-                                        || e.release == p["release_id"]
-                                        || p["release_id"].is_null())
+            Msg::Detail(id, resume, result) if id == self.opening => {
+                self.motion.detail_done = Some(std::time::Instant::now());
+                match result {
+                    Ok(v) if !v.is_null() => {
+                        self.tracks = tracks(&v, &self.server);
+                        self.detail = v;
+                        let p = &self.record(string(&self.selected["id"]))["progress"];
+                        if let Some((idx, ep)) =
+                            self.tracks.iter().enumerate().find_map(|(i, t)| {
+                                t.episodes
+                                    .iter()
+                                    .position(|e| {
+                                        e.label == number(&p["episode"])
+                                            && e.season == number(&p["season"])
+                                            && e.provider == p["provider"]
+                                            && e.voice == p["voice"]
+                                            && (e.provider == "kodik"
+                                                || e.release == p["release_id"]
+                                                || p["release_id"].is_null())
+                                    })
+                                    .map(|j| (i, j))
                             })
-                            .map(|j| (i, j))
-                    }) {
-                        self.track = idx;
-                        if resume {
-                            return self.control(Control::Play(ep));
+                        {
+                            self.track = idx;
+                            if resume {
+                                return self.control(Control::Play(ep));
+                            }
                         }
+                        return self.artwork();
                     }
-                    return self.artwork();
+                    _ => self.error = Some("missing".into()),
                 }
-                _ => self.error = Some("missing".into()),
-            },
+            }
             Msg::Track(i) => {
                 self.track = i;
                 self.find.clear();

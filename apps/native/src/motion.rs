@@ -10,11 +10,75 @@ use iced::{
 };
 use std::time::{Duration, Instant};
 
+pub mod loading;
+mod reveal;
+pub use reveal::{drawer, fold};
+
+/// Ease out with a small overshoot. Reversals start at the current position.
+#[derive(Default)]
+pub struct Spring {
+    start: Option<Instant>,
+    from: f32,
+    pub open: bool,
+}
+
+impl Spring {
+    fn duration(&self) -> Duration {
+        Duration::from_millis(if self.open { 310 } else { 175 })
+    }
+    fn at(&self, now: Instant) -> f32 {
+        let target = if self.open { 1. } else { 0. };
+        let Some(start) = self.start else {
+            return target;
+        };
+        let t = (now.saturating_duration_since(start).as_secs_f32()
+            / self.duration().as_secs_f32())
+        .min(1.);
+        let u = t - 1.;
+        let eased = if self.open {
+            1. + 2. * u * u * u + u * u
+        } else {
+            t * t * (3. - 2. * t)
+        };
+        (self.from + (target - self.from) * eased).max(0.)
+    }
+    pub fn to(&mut self, open: bool) {
+        if self.open == open {
+            return;
+        }
+        self.redirect(open, Instant::now());
+    }
+
+    fn redirect(&mut self, open: bool, now: Instant) {
+        self.from = self.at(now);
+        self.start = Some(now);
+        self.open = open;
+    }
+    pub fn value(&self) -> f32 {
+        self.at(Instant::now())
+    }
+    pub fn visible(&self) -> bool {
+        self.open || self.start.is_some()
+    }
+    pub fn finish(&mut self, now: Instant) {
+        if self
+            .start
+            .is_some_and(|s| now.saturating_duration_since(s) >= self.duration())
+        {
+            self.start = None;
+        }
+    }
+}
+
 const SLIDE: Duration = Duration::from_millis(320);
 const FADE: Duration = Duration::from_millis(180);
 
 #[derive(Default)]
 pub struct Motion {
+    pub menu: Spring,
+    pub filters: Spring,
+    pub detail_started: Option<Instant>,
+    pub detail_done: Option<Instant>,
     switches: [Transition; 3],
     pub layout: Transition,
     pub slide: Option<(usize, Instant)>,
@@ -29,8 +93,8 @@ impl Transition {
         self.0
             .get_or_insert_with(|| {
                 Animation::new(!on)
-                    .duration(Duration::from_millis(160))
-                    .easing(Easing::EaseOutCubic)
+                    .duration(Duration::from_millis(235))
+                    .easing(Easing::EaseOutBack)
             })
             .go_mut(on, Instant::now());
     }
@@ -61,12 +125,25 @@ impl Motion {
         })
     }
     pub fn active(&self) -> bool {
-        self.slide.is_some()
+        self.menu.start.is_some()
+            || self.filters.start.is_some()
+            || self.detail_done.is_some()
+            || self.slide.is_some()
             || self.artwork_until.is_some()
             || self.layout.0.is_some()
             || self.switches.iter().any(|slot| slot.0.is_some())
     }
     pub fn finish_frame(&mut self, now: Instant) {
+        self.menu.finish(now);
+        self.filters.finish(now);
+        if self
+            .detail_done
+            .is_some_and(|done| now.saturating_duration_since(done) >= FADE)
+        {
+            self.detail_started = None;
+            self.detail_done = None;
+        }
+
         self.slide = self
             .slide
             .filter(|(_, start)| now.saturating_duration_since(*start) < SLIDE);
@@ -469,5 +546,62 @@ mod genre_tests {
             assert_eq!(list.0, expected);
             assert_eq!(main.0, 250.);
         }
+    }
+}
+
+#[cfg(test)]
+mod spring_tests {
+    use super::*;
+
+    #[test]
+    fn opening_settles_after_one_small_overshoot() {
+        let start = Instant::now();
+        let mut s = Spring::default();
+        s.redirect(true, start);
+        let mut peak = 0f32;
+        for i in 0..=310 {
+            peak = peak.max(s.at(start + Duration::from_millis(i)));
+        }
+        assert!((1.03..1.04).contains(&peak));
+        let end = start + s.duration();
+        s.finish(end);
+        assert!(s.visible());
+        assert_eq!(s.at(end), 1.);
+        assert!(s.start.is_none());
+    }
+
+    #[test]
+    fn reversing_does_not_jump_or_leave_an_invisible_panel() {
+        let mut s = Spring::default();
+        let start = Instant::now();
+        s.redirect(true, start);
+        let mid = start + Duration::from_millis(58);
+        let before = s.at(mid);
+        s.redirect(false, mid);
+        assert_eq!(before, s.at(mid));
+        assert!(s.visible());
+        let next = mid + Duration::from_millis(54);
+        let during = s.at(next);
+        assert!(during > 0. && during < before);
+        s.redirect(true, next);
+        assert_eq!(s.at(next), during);
+        let last = next + Duration::from_millis(90);
+        s.redirect(false, last);
+        s.finish(last + s.duration());
+        assert!(!s.visible());
+    }
+
+    #[test]
+    fn title_bar_finishes_and_stops_requesting_frames() {
+        let now = Instant::now();
+        let mut m = Motion {
+            detail_started: Some(now),
+            detail_done: Some(now),
+            ..Default::default()
+        };
+        assert!(m.active());
+        m.finish_frame(now + FADE);
+        assert!(!m.active());
+        assert!(m.detail_started.is_none());
     }
 }

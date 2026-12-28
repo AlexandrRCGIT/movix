@@ -19,12 +19,7 @@ impl App {
         })
     }
 
-    pub(super) fn episode_drawer(
-        &self,
-        episodes: &[Episode],
-        width: f32,
-        reveal: f32,
-    ) -> Ui<'static> {
+    pub(super) fn episode_drawer(&self, episodes: &[Episode], width: f32) -> Ui<'static> {
         let query = &self.video.query;
         let matches = episodes
             .iter()
@@ -135,13 +130,12 @@ impl App {
                 style.vertical_rail.scroller.border = iced::border::rounded(99);
                 style
             });
-        let offset = 12. * (1. - reveal).powi(2);
         let head = container(column![heading, self.player_settings(), search].spacing(10))
             .padding(Padding::ZERO.left(10).right(20));
         container(column![head, crate::motion::smooth(list)].spacing(10))
             .width(width)
             .height(Fill)
-            .padding(Padding::ZERO.top(8).left(2. + offset).right(4.).bottom(12))
+            .padding(Padding::ZERO.top(8).left(2.).right(4.).bottom(12))
             .into()
     }
 

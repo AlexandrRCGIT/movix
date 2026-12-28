@@ -3,7 +3,7 @@ use super::*;
 use iced::advanced::{
     layout, mouse, overlay, renderer,
     widget::{Operation, Tree},
-    Clipboard, Layout, Shell,
+    Clipboard, Layout, Renderer as _, Shell,
 };
 use iced::{
     keyboard::{key::Named, Key},
@@ -102,7 +102,7 @@ impl App {
             .into();
         }
         let state = self.menu.as_ref().filter(|s| s.kind == kind);
-        let open = state.is_some();
+        let open = state.is_some() && self.motion.menu.open;
         let initial = options
             .iter()
             .position(|c| Some(c) == selected.as_ref())
@@ -255,6 +255,8 @@ impl App {
         });
         trigger
             .with_popup(Popup {
+                reveal: self.motion.menu.value(),
+                closing: !self.motion.menu.open,
                 body: body.into(),
                 width,
                 actions,
@@ -265,6 +267,8 @@ impl App {
 }
 
 pub(crate) struct Popup<'a> {
+    pub(super) reveal: f32,
+    pub(super) closing: bool,
     pub body: Ui<'a>,
     pub(super) width: f32,
     pub(super) actions: Vec<Msg>,
@@ -275,6 +279,7 @@ struct Layer<'a, 'b> {
     popup: &'a mut Popup<'b>,
     tree: &'a mut Tree,
     anchor: Rectangle,
+    up: bool,
 }
 
 impl<'b> Popup<'b> {
@@ -287,6 +292,7 @@ impl<'b> Popup<'b> {
             popup: self,
             tree,
             anchor,
+            up: false,
         }))
     }
 }
@@ -303,10 +309,25 @@ fn placement(anchor: Rectangle, bounds: Size, width: f32) -> (Size, bool) {
         up,
     )
 }
+impl Layer<'_, '_> {
+    fn visible(&self, mut bounds: Rectangle) -> Rectangle {
+        let amount = self.popup.reveal.min(1.);
+        let height = bounds.height;
+        bounds.height *= amount;
+        let offset = (1. - amount) * height.min(110.);
+        if self.up {
+            bounds.y += height - bounds.height - offset;
+        } else {
+            bounds.y += offset;
+        }
+        bounds
+    }
+}
 impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
     fn layout(&mut self, r: &Renderer, bounds: Size) -> layout::Node {
         let a = self.anchor;
         let (size, up) = placement(a, bounds, self.popup.width);
+        self.up = up;
         let node = self.popup.body.as_widget_mut().layout(
             self.tree,
             r,
@@ -318,7 +339,8 @@ impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
         } else {
             a.y + a.height + 9.
         };
-        node.move_to(Point::new(x, y))
+        let distance = (1. - self.popup.reveal) * node.size().height.min(110.);
+        node.move_to(Point::new(x, y + if up { distance } else { -distance }))
     }
     fn draw(
         &self,
@@ -328,10 +350,18 @@ impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
         l: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
-        self.popup
-            .body
-            .as_widget()
-            .draw(self.tree, r, theme, style, l, cursor, &l.bounds())
+        let visible = self.visible(l.bounds());
+        let draw = |r: &mut Renderer| {
+            self.popup
+                .body
+                .as_widget()
+                .draw(self.tree, r, theme, style, l, cursor, &visible)
+        };
+        if self.popup.reveal >= 1. {
+            draw(r);
+        } else if visible.height > 0. {
+            r.with_layer(visible, draw);
+        }
     }
     fn operate(&mut self, l: Layout<'_>, r: &Renderer, op: &mut dyn Operation) {
         self.popup.body.as_widget_mut().operate(self.tree, l, r, op)
@@ -342,6 +372,9 @@ impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
         cursor: mouse::Cursor,
         r: &Renderer,
     ) -> mouse::Interaction {
+        if self.popup.closing || !cursor.is_over(self.visible(l.bounds())) {
+            return mouse::Interaction::None;
+        }
         self.popup
             .body
             .as_widget()
@@ -356,7 +389,15 @@ impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Msg>,
     ) {
-        let inside = cursor.is_over(l.bounds());
+        if self.popup.closing {
+            return;
+        }
+        let inside = cursor.is_over(self.visible(l.bounds()));
+        let cursor = if inside {
+            cursor
+        } else {
+            mouse::Cursor::Unavailable
+        };
         let count = self.popup.actions.len();
         let i = self.popup.current;
         let command =

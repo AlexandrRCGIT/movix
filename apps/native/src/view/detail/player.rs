@@ -80,14 +80,14 @@ impl App {
             .filter(|t| episode.is_some() && t.episodes.len() > 1)
             .map(|t| t.episodes.as_slice())
             .unwrap_or_default();
-        let drawer = v.playlist && !episodes.is_empty();
+        let drawer = v.drawer.visible() && !episodes.is_empty();
         let visible = v.chrome() || self.menu.is_some();
         let mut stage = stack![self.video_surface(episode)].width(Fill).height(Fill);
         let width = (self.width * 0.28).clamp(328., 392.);
-        let reveal = (v.playlist_since.elapsed().as_secs_f32() / 0.16).min(1.);
+        let reveal = v.drawer.value();
         if drawer {
-            let shade = |alpha| color!(0x080c13).scale_alpha(alpha * reveal);
-            let w = width + 190.;
+            let shade = |alpha| color!(0x080c13).scale_alpha(alpha * reveal.min(1.));
+            let w = width * reveal + 190.;
             stage = stage.push(
                 container(
                     container(gradient(
@@ -139,7 +139,7 @@ impl App {
         }
 
         let mut middle = row![mouse_area(surface)
-            .on_press(Msg::Video(if drawer {
+            .on_press(Msg::Video(if v.drawer.open {
                 Playlist
             } else if v.ready() {
                 Pause
@@ -149,7 +149,12 @@ impl App {
             .on_double_click(Msg::Video(Fullscreen))]
         .height(Fill);
         if drawer {
-            middle = middle.push(self.episode_drawer(episodes, width, reveal));
+            middle = middle.push(motion::drawer(
+                self.episode_drawer(episodes, width),
+                width,
+                reveal,
+                v.drawer.open,
+            ));
         }
         let mut controls = Column::new().width(Fill).height(Fill);
         if visible {
@@ -287,7 +292,7 @@ impl App {
         let spinner = svg(svg::Handle::from_memory(
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round"/></svg>"#
             .as_slice()
-        )).width(16).height(16).rotation(v.playlist_since.elapsed().as_secs_f32()*6.);
+        )).width(16).height(16).rotation(v.loading_since.elapsed().as_secs_f32()*6.);
         body = body.push(
             row![
                 spinner,
@@ -437,14 +442,18 @@ impl App {
         if has_list {
             header = header.push(pill(
                 self.tr("Серии", "Episodes"),
-                if v.playlist {
+                if v.drawer.open {
                     "M6 6l12 12M6 18 18 6"
                 } else {
                     "M3 5h18M3 12h8M3 19h8M16 10l6 5-6 5z"
                 },
                 false,
-                if v.playlist { color!(0x293d54) } else { BUTTON },
-                if v.playlist { SKY } else { FG },
+                if v.drawer.open {
+                    color!(0x293d54)
+                } else {
+                    BUTTON
+                },
+                if v.drawer.open { SKY } else { FG },
                 Msg::Video(Playlist),
             ));
         }
