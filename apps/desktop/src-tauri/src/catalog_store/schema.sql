@@ -1,3 +1,4 @@
+PRAGMA user_version=1;
 CREATE TABLE publication(dataset TEXT NOT NULL, revision INTEGER NOT NULL, applied_at INTEGER NOT NULL);
 CREATE TABLE titles(
     title_id TEXT PRIMARY KEY NOT NULL,
@@ -11,7 +12,8 @@ CREATE TABLE titles(
     status INTEGER NOT NULL,
     era INTEGER NOT NULL,
     length INTEGER NOT NULL,
-    genre_factor REAL NOT NULL
+    genre_factor REAL NOT NULL,
+    rating REAL
 );
 CREATE INDEX latest ON titles(stamp DESC, title_id);
 CREATE INDEX by_year ON titles(year, stamp DESC, title_id);

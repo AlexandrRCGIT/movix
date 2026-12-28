@@ -59,6 +59,7 @@ body,
 }
 
 /* Only the native video surface needs to show through the WebView. */
+html:has(#root:empty),
 html:has(#root > .movex) {
   background-color: #101013;
 }

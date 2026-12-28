@@ -252,3 +252,15 @@
   padding:12px 18px; border-radius:14px; background:#252529; box-shadow:0 6px 24px #0006;
 }
 .catalog-offline button { font-size:14px; color:var(--blue); }
+
+.poster-rating, .title-ratings strong {
+  display:inline-flex; align-items:center; gap:5px; color:#fff;
+  background:#101015e6; border-radius:8px; font-variant-numeric:tabular-nums;
+}
+.poster-rating { position:absolute; top:9px; left:9px; padding:5px 8px; font-size:14px; }
+.poster-rating strong { display:flex; align-items:center; gap:4px; }
+.rows .poster-rating { top:4px; left:4px; font-size:12px; padding:3px 5px; }
+.title-ratings { display:flex; gap:8px; flex-wrap:wrap; }
+.title-ratings strong { font-size:18px; padding:5px 10px; }
+.title-ratings small { color:#dedee6; font-size:13px; font-weight:500; margin-left:3px; }
+.poster-rating svg, .title-ratings svg { color:var(--color-accent-rating, #ffcd56); }

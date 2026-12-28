@@ -224,6 +224,7 @@ fn public_title(
         title["title_ru"] = json!(label);
     }
     title["aliases"] = json!(aliases);
+    movex_shared::catalog::normalize_title_names(&mut title);
     let mut available = BTreeSet::new();
     for row in &rows {
         for season in row["seasons"].as_array().into_iter().flatten() {

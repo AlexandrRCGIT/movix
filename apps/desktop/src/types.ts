@@ -1,4 +1,7 @@
+export type Rating = { source: string; score: number | string | null };
+
 export interface TitleSummary {
+  ratings?: Rating[] | null;
   shikimori_id?: string | null;
   kinopoisk_id?: string | null;
   kodik_id?: string;

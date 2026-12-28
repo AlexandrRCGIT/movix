@@ -37,7 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::from_env();
     let provider = routes::kodik::KodikState {
         http: reqwest::Client::builder()
-            .user_agent(concat!("MoveX/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("AnimeView/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(8))
             .build()?,
@@ -98,7 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().skip(1).any(|arg| arg == "--kodik-only") {
         let listener =
             tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, config.port)).await?;
-        tracing::info!("MoveX Kodik listening on {}", listener.local_addr()?);
+        tracing::info!("AnimeView Kodik listening on {}", listener.local_addr()?);
         axum::serve(listener, app).await?;
         return Ok(());
     }
@@ -165,7 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = format!("{}:{}", config.host, config.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!("MoveX server listening on {addr}");
+    tracing::info!("AnimeView server listening on {addr}");
     axum::serve(listener, app).await?;
 
     Ok(())

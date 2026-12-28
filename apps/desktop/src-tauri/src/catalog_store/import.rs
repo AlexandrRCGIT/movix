@@ -58,6 +58,7 @@ pub(super) fn apply(
     db.set_prepared_statement_cache_capacity(32);
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(base) = from {
+        upgrade(&tx)?;
         let (dataset, current, _) = revision(&tx)?;
         if dataset != manifest.dataset_id || current != base {
             return Err(Error::Invalid);
@@ -171,10 +172,45 @@ fn integer(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
 
-fn insert(db: &Connection, id: &str, title: Value) -> Result<()> {
+fn primary_rating(ratings: &Value) -> Option<f64> {
+    ratings.as_array()?.iter().find_map(|r| {
+        let v = &r["score"];
+        v.as_f64()
+            .or_else(|| v.as_str()?.trim().parse().ok())
+            .filter(|score| *score > 0.0 && *score <= 10.0)
+    })
+}
+
+// Older offline catalogs already contain ratings in the full documents.
+pub(super) fn upgrade(db: &Connection) -> Result<()> {
+    if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? >= 1 {
+        return Ok(());
+    }
+    db.execute_batch("ALTER TABLE titles ADD COLUMN rating REAL")?;
+    let mut docs = db.prepare("SELECT title_id, document -> '$.ratings' FROM details WHERE json_type(document,'$.ratings')='array'")?;
+    let mut rows = docs.query([])?;
+    let mut update = db.prepare("UPDATE titles SET rating=? WHERE title_id=?")?;
+    let mut summary = db.prepare(
+        "UPDATE summaries SET summary=json_set(summary,'$.ratings',json(?)) WHERE title_id=?",
+    )?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let raw: String = row.get(1)?;
+        let ratings = serde_json::from_str(&raw).map_err(|_| Error::Invalid)?;
+        if let Some(score) = primary_rating(&ratings) {
+            update.execute((score, &id))?;
+            summary.execute((&raw, &id))?;
+        }
+    }
+    db.execute_batch("PRAGMA user_version=1")?;
+    Ok(())
+}
+
+fn insert(db: &Connection, id: &str, mut title: Value) -> Result<()> {
     if title["title_id"] != id || !title["sources"].is_array() {
         return Err(Error::Invalid);
     }
+    movex_shared::catalog::normalize_title_names(&mut title);
     let sources = list(&title["sources"])?;
     if sources.is_empty() {
         return Err(Error::Invalid);
@@ -196,7 +232,11 @@ fn insert(db: &Connection, id: &str, title: Value) -> Result<()> {
     for source in sources {
         let material = text(&source["material_id"])?;
         let name = text(&source["provider"])?;
-        lookup.insert(format!("{name}:{material}"));
+        // After a split the server may keep this alias on the original title.
+        // Only older packages without explicit ownership need inferred aliases.
+        if title["legacy_ids"].is_null() {
+            lookup.insert(format!("{name}:{material}"));
+        }
         match name {
             "anilibria" => provider |= 1,
             "kodik" => {
@@ -236,6 +276,7 @@ fn insert(db: &Connection, id: &str, title: Value) -> Result<()> {
         "status",
         "shikimori_id",
         "kinopoisk_id",
+        "ratings",
         "variants",
     ] {
         summary[key] = title[key].clone();
@@ -263,7 +304,7 @@ fn insert(db: &Connection, id: &str, title: Value) -> Result<()> {
             27.. => 8,
             _ => 0,
         };
-    db.prepare_cached("INSERT INTO titles VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")?
+    db.prepare_cached("INSERT INTO titles VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")?
         .execute(params![
             id,
             normalize(&names.join(" ")),
@@ -276,7 +317,8 @@ fn insert(db: &Connection, id: &str, title: Value) -> Result<()> {
             status,
             era,
             length,
-            1.0 / (genres.len().max(1) as f64).sqrt()
+            1.0 / (genres.len().max(1) as f64).sqrt(),
+            primary_rating(&title["ratings"])
         ])?;
     db.prepare_cached("INSERT INTO summaries VALUES(?,?)")?
         .execute((id, summary.to_string()))?;

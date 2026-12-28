@@ -4,6 +4,28 @@ use serde_json::Value;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Keep older snapshots readable when providers supply blank display names.
+pub fn normalize_title_names(title: &mut Value) {
+    if let Some(aliases) = title.get_mut("aliases").and_then(Value::as_array_mut) {
+        aliases.retain(|v| !v.as_str().is_some_and(|s| s.trim().is_empty()));
+    }
+    if title["title_ru"].is_null()
+        || title["title_ru"]
+            .as_str()
+            .is_some_and(|s| s.trim().is_empty())
+    {
+        let name = ["title_en", "title_orig"]
+            .iter()
+            .map(|key| &title[*key])
+            .chain(title["aliases"].as_array().into_iter().flatten())
+            .chain(std::iter::once(&title["title_id"]))
+            .find_map(|v| v.as_str().filter(|s| !s.trim().is_empty()));
+        if let Some(name) = name {
+            title["title_ru"] = Value::String(name.to_owned());
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Manifest {
     pub dataset_id: String,

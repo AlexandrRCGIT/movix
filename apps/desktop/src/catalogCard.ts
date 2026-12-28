@@ -16,7 +16,7 @@ type Source = {
 export type CatalogTitle = TitleSummary & {
   title_id: string; poster?: string; preview?: string; backdrops?: string[];
   available_episodes?: number; sources: Source[]; age?: { label?: string; rating_mpaa?: string };
-  ratings?: {source: string; score: number}[]; studios?: string[]; countries?: string[];
+  studios?: string[]; countries?: string[];
 };
 export type Voice = {
   id: string; translation: KodikTranslation; quality?: string; episodes: Episode[];
@@ -37,7 +37,7 @@ export function localCard(title: CatalogTitle, serverUrl: string, preferred?: st
   const ani = title.sources.filter(s => s.provider === "anilibria" && s.available);
   const release = ani.find(s => s.material_id === preferred) ?? ani[0];
   const summary: TitleSummary = {
-    id: title.title_id, title_ru: title.title_ru, title_en: title.title_en,
+    ratings: title.ratings, id: title.title_id, title_ru: title.title_ru, title_en: title.title_en,
     provider: release ? "anilibria" : "kodik", poster_url: image(title.poster),
     backdrop: image(title.backdrops?.[0], 1920) ?? image(title.preview),
     year: title.year, season: title.season, status: title.status, genres: title.genres ?? [],
@@ -50,8 +50,7 @@ export function localCard(title: CatalogTitle, serverUrl: string, preferred?: st
     summary, description: title.synopsis ?? null, type_label: title.format ?? null,
     age_rating: title.age?.label ?? title.age?.rating_mpaa ?? null,
     shikimori_id: title.shikimori_id, release_id: release?.material_id,
-    metadata: [title.status, title.format, ...(title.studios ?? []), ...(title.countries ?? []),
-      ...(title.ratings ?? []).map(r => `${r.source} · ${r.score}`)].filter((v): v is string => !!v),
+    metadata: [title.status, title.format, ...(title.studios ?? []), ...(title.countries ?? [])].filter((v): v is string => !!v),
   };
 
   function episodes(source: Source): Episode[] {

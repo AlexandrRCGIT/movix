@@ -20,6 +20,8 @@ struct Filters {
     status: u8,
     era: u8,
     length: u8,
+    #[serde(default)]
+    rating: u8,
     sort: u8,
 }
 
@@ -49,7 +51,7 @@ pub(super) fn summary(server: &str, data: &str) -> Result<Value> {
 
 pub(super) fn empty() -> Value {
     json!({"titles":[], "total":0, "featured":[], "genres":[],
-        "counts":{"source":[0,0,0,0],"status":[0,0,0],"era":[0,0,0,0],"length":[0,0,0,0,0]}})
+        "counts":{"source":[0,0,0,0],"status":[0,0,0],"era":[0,0,0,0],"length":[0,0,0,0,0],"rating":[0,0,0,0,0]}})
 }
 
 fn bucket(counts: &mut [i64], mask: u8, n: i64) {
@@ -70,7 +72,8 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
         || f.status > 2
         || f.era > 3
         || f.length > 4
-        || f.sort > 5
+        || f.rating > 4
+        || f.sort > 7
     {
         return Err(Error::Invalid);
     }
@@ -85,22 +88,25 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
            (source & ?3 != ?3) |
            ((?4 != 0 AND status != ?4) << 1) |
            ((?5 != 0 AND era != ?5) << 2) |
-           ((?6 != 0 AND length & (1 << (?6-1)) = 0) << 3) AS misses
+           ((?6 != 0 AND length & (1 << (?6-1)) = 0) << 3) |
+           ((?7 != 0 AND coalesce(rating,0) < ?7+5) << 4) AS misses
         FROM titles AS t
         WHERE (?1='[]' OR NOT EXISTS (SELECT 1 FROM words WHERE instr(t.search,value)=0))
           AND (?2='[]' OR NOT EXISTS (SELECT 1 FROM selected AS g
               WHERE NOT EXISTS (SELECT 1 FROM genres WHERE title_id=t.title_id AND genre=g.value)))
     )";
-    let args = params![words, genres, f.source, f.status, f.era, f.length];
+    let args = params![words, genres, f.source, f.status, f.era, f.length, f.rating];
     let mut source = [0; 4];
     let mut status = [0; 3];
     let mut era = [0; 4];
+    let mut rating = [0; 5];
     let mut length = [0; 5];
     let mut total = 0;
     let mut groups = db.prepare(&format!(
         "{hits}
-        SELECT misses,source,status,era,length,count(*) FROM hits JOIN titles USING(title_id)
-        GROUP BY misses,source,status,era,length"
+        SELECT misses,source,status,era,length,count(*),
+            min(4,max(0,cast(coalesce(rating,0) AS INTEGER)-5)) AS tier FROM hits JOIN titles USING(title_id)
+        GROUP BY misses,source,status,era,length,tier"
     ))?;
     let mut rows = groups.query(args)?;
     while let Some(row) = rows.next()? {
@@ -120,6 +126,12 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
         }
         if misses & !4 == 0 {
             bucket(&mut era, (1 << year) >> 1, n);
+        }
+        if misses & !16 == 0 {
+            let tier: usize = row.get(6)?;
+            for count in &mut rating[..=tier] {
+                *count += n;
+            }
         }
         if misses & !8 == 0 {
             bucket(&mut length, row.get(4)?, n);
@@ -148,10 +160,12 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
         3 => "name,",
         4 => "episodes DESC,",
         5 => "coalesce(weight,0)*genre_factor DESC,",
+        6 => "rating DESC NULLS LAST,",
+        7 => "rating ASC NULLS LAST,",
         _ => "",
     };
     let scores = if f.sort == 5 {
-        ", weights AS MATERIALIZED(SELECT key,value FROM json_each(?7)),
+        ", weights AS MATERIALIZED(SELECT key,value FROM json_each(?8)),
            scores AS (SELECT title_id,sum(value) AS weight FROM weights JOIN genres ON genre=key GROUP BY title_id)"
     } else {
         ""
@@ -165,7 +179,7 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
         "{hits}{scores}
         SELECT (SELECT summary FROM summaries s WHERE s.title_id=t.title_id)
         FROM titles t JOIN hits USING(title_id) {join_scores}
-        WHERE misses=0 ORDER BY {order} stamp DESC,title_id LIMIT ?8 OFFSET ?9"
+        WHERE misses=0 ORDER BY {order} stamp DESC,title_id LIMIT ?9 OFFSET ?10"
     ))?;
     let results = listing.query(params![
         words,
@@ -174,6 +188,7 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
         f.status,
         f.era,
         f.length,
+        f.rating,
         json!(req.weights).to_string(),
         req.limit,
         req.offset
@@ -185,7 +200,7 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
     let featured = read_cards(server, heroes.query([])?)?;
     Ok(
         json!({"titles":titles, "total":total,"featured":featured,"genres":items,
-        "counts":{"source":source,"status":status,"era":era,"length":length}}),
+        "counts":{"source":source,"status":status,"era":era,"length":length,"rating":rating}}),
     )
 }
 

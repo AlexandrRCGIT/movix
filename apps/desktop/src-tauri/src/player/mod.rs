@@ -285,6 +285,7 @@ impl MpvRaw {
                 raw.set_opt("hwdec", "auto-safe");
             }
             raw.set_opt("fbo-format", "rgba8");
+            raw.set_opt("panscan", "1");
             raw.set_opt("keep-open", "yes");
             raw.set_opt("osc", "no");
             raw.set_opt("input-default-bindings", "no");
@@ -678,6 +679,12 @@ impl PlayerController {
         let mpv = guard.as_ref().ok_or("Player not initialized")?;
         mpv.set_double("volume", volume.clamp(0.0, 150.0));
         Ok(())
+    }
+
+    pub fn set_fill(&self, fill: bool) -> Result<(), String> {
+        let guard = self.mpv.lock().map_err(|e| e.to_string())?;
+        let mpv = guard.as_ref().ok_or("Player not initialized")?;
+        mpv.set_str("panscan", if fill { "1" } else { "0" })
     }
 
     pub fn set_speed(&self, speed: f64) -> Result<(), String> {

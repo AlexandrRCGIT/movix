@@ -2,6 +2,7 @@ import { transitionView, useSelectionTrack } from "./components/motion";
 import { useSmoothScroll } from "./components/useSmoothScroll";
 import { MenuSelect } from "./components/MenuSelect";
 import { EpisodeSearch, searchEpisodes } from "./components/EpisodeSearch";
+import { TitleRatings } from "./components/TitleRatings";
 import { localCard, sameEpisode, type CatalogTitle, type Voice } from "./catalogCard";
 import { CatalogSettings } from "./components/CatalogSettings";
 import { HeaderProfile, ProfilePanel, HistoryList, LibraryStatus } from "./components/ProfilePanel";
@@ -47,7 +48,8 @@ export function App() {
   const [tab, setTab] = useState<Tab>("catalog");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [serverUrl, setServerUrl] = useState<string>(
-    () => localStorage.getItem("movex_server_url") || "http://localhost:8080",
+    () => localStorage.getItem("movex_server_url") ||
+      (import.meta.env.MODE === "public" ? "https://anime-view.org" : "http://localhost:8080"),
   );
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
   const [cacheStats, setCacheStats] = useState<{
@@ -375,15 +377,12 @@ export function App() {
     <div className="movex min-h-screen flex flex-col bg-dark-surface text-dark-on-surface select-none">
       {/* Shared macOS / Apple TV+ Translucent Vibrancy Toolbar */}
       <header className="sticky top-0 z-40 h-14 bg-dark-surface-container-lowest/80 backdrop-blur-2xl border-b border-dark-outline-variant/60 px-6 flex items-center justify-between gap-4">
-        {/* Left: MoveX Brand */}
         <button
           type="button"
           onClick={() => navigate("catalog")}
           className="flex items-center gap-2 shrink-0 cursor-pointer"
         >
-          <span className="w-7 h-7 rounded-lg bg-dark-primary text-dark-on-primary flex items-center justify-center">
-            <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
-          </span>
+          <img src="/animeview.png" alt="" width={32} height={32} className="loaded rounded-full" />
           <span className="font-headline text-[16px] leading-[22px] font-bold text-dark-on-surface tracking-[-0.1px]">
             {t.appName}
           </span>
@@ -530,6 +529,7 @@ export function App() {
                   )}
                 </div>
 
+                <TitleRatings item={selectedTitle.summary} />
                 <div className="flex flex-wrap gap-2">
                   {selectedTitle.summary.year && (
                     <span className="px-2.5 py-1 rounded-lg bg-zinc-800 text-xs text-zinc-300">
@@ -546,8 +546,8 @@ export function App() {
                   ))}
                 </div>
 
-                {selectedTitle.metadata?.length ? (
-                  <p className="text-xs text-zinc-400">{[selectedTitle.age_rating, ...selectedTitle.metadata].filter(Boolean).join(" · ")}</p>
+                {selectedTitle.metadata?.length || selectedTitle.age_rating ? (
+                  <p className="text-xs text-zinc-400">{[selectedTitle.age_rating, ...(selectedTitle.metadata ?? [])].filter(Boolean).join(" · ")}</p>
                 ) : null}
                 {selectedTitle.description && (
                   <p className="text-sm text-zinc-300 leading-relaxed max-w-2xl">
@@ -555,13 +555,13 @@ export function App() {
                   </p>
                 )}
                 <div className="flex flex-wrap items-center gap-3">
-                  <LibraryStatus locale={locale} status={selectedRecord?.status}
-                    onChange={status => change(selectedTitle.summary.id, { status }, selectedTitle.summary)} />
                   {activeEpisodes.length > 0 && sourceTab !== "torrent" && (
                     <button className="detail-play" onClick={() => setPlayingEpisode(activeEpisodes[0])}>
                       <Play size={16} fill="currentColor" />{t.title.play}
                     </button>
                   )}
+                  <LibraryStatus locale={locale} status={selectedRecord?.status}
+                    onChange={status => change(selectedTitle.summary.id, { status }, selectedTitle.summary)} />
                   <button className="detail-save"
                     aria-pressed={favorites.has(selectedTitle.summary.id)}
                     onClick={() => toggleFavorite(selectedTitle.summary)}>
@@ -813,6 +813,7 @@ export function App() {
               <div className="flex gap-2">
                 <input
                   value={serverUrl}
+                  placeholder="https://anime-view.org"
                   onChange={(e) => setServerUrl(e.target.value)}
                   className="flex-1 px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm focus:outline-none focus:border-violet-500"
                 />

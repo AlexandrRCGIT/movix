@@ -5,6 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronLeft,
+  Crop,
+  Scan,
   FastForward,
   Gauge,
   ListVideo,
@@ -106,6 +108,10 @@ export function PlayerOverlay({
   labels,
 }: PlayerOverlayProps) {
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [fillWindow, setFill] = useState(() => localStorage.getItem("movex_video_fit") !== "contain");
+  const fitLabel = locale === "en"
+    ? (fillWindow ? "Show full frame" : "Fill window")
+    : (fillWindow ? "Показать весь кадр" : "Заполнить окно");
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [upscale, setUpscale] = useState<string>("off");
@@ -222,6 +228,11 @@ export function PlayerOverlay({
       handleSetVolume(lastNonZeroVolumeRef.current || 100);
     }
   };
+
+  useEffect(() => {
+    if (embed || !state.video_ready) return;
+    void invoke("player_set_fill", { fill: fillWindow }).catch(console.error);
+  }, [embed, state.video_ready, fillWindow]);
 
   const handleSetSpeed = (sp: number) => {
     setState((prev) => ({ ...prev, speed: sp }));
@@ -514,6 +525,16 @@ export function PlayerOverlay({
             </button>
           )}
 
+          {!embed && (
+            <button type="button" title={fitLabel} aria-label={fitLabel}
+              className="episode-toggle flex size-8 items-center justify-center rounded-full"
+              onClick={() => {
+                localStorage.setItem("movex_video_fit", fillWindow ? "contain" : "cover");
+                setFill(!fillWindow);
+              }}>
+              {fillWindow ? <Scan size={16} /> : <Crop size={16} />}
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleFullscreen}

@@ -2,7 +2,7 @@ export type Locale = "ru" | "en";
 
 export const dictionaries = {
   ru: {
-    appName: "MoveX",
+    appName: "AnimeView",
     nav: {
       home: "Главная",
       catalog: "Каталог",
@@ -40,8 +40,8 @@ export const dictionaries = {
       voiceover: "Озвучка",
       kodikLoading: "Поиск озвучек в Kodik...",
       kodikEmpty: "На Kodik не найдено озвучек для этого тайтла",
-      kodikOffline: "Сервер MoveX недоступен. Запустите сервер или проверьте его адрес в настройках.",
-      kodikNotConfigured: "На сервере MoveX не настроен ключ Kodik.",
+      kodikOffline: "Сервер AnimeView недоступен. Запустите сервер или проверьте его адрес в настройках.",
+      kodikNotConfigured: "На сервере AnimeView не настроен ключ Kodik.",
       kodikFailed: "Не удалось получить озвучки от Kodik. Попробуйте ещё раз.",
       statusLabel: "Статус в списке",
       statuses: {
@@ -77,8 +77,8 @@ export const dictionaries = {
     },
     settings: {
       title: "Настройки",
-      serverUrl: "Адрес сервера MoveX (Backend)",
-      serverHint: "Для входа нужен HTTPS. На этом ПК можно использовать http://localhost:8080.",
+      serverUrl: "Адрес сервера AnimeView",
+      serverHint: "Публичный сервер — https://anime-view.org. Локальный — http://localhost:8080.",
       checkConnection: "Проверить соединение",
       connected: "Сервер доступен",
       disconnected: "Сервер недоступен",
@@ -91,7 +91,7 @@ export const dictionaries = {
     },
   },
   en: {
-    appName: "MoveX",
+    appName: "AnimeView",
     nav: {
       home: "Home",
       catalog: "Catalog",
@@ -129,8 +129,8 @@ export const dictionaries = {
       voiceover: "Translation",
       kodikLoading: "Searching Kodik translations...",
       kodikEmpty: "No Kodik translations found for this title",
-      kodikOffline: "MoveX server unavailable. Start the server or check its address in Settings.",
-      kodikNotConfigured: "The Kodik API key is missing on the MoveX server.",
+      kodikOffline: "AnimeView server unavailable. Start the server or check its address in Settings.",
+      kodikNotConfigured: "The Kodik API key is missing on the AnimeView server.",
       kodikFailed: "Unable to load Kodik translations. Please try again.",
       statusLabel: "List status",
       statuses: {
@@ -166,8 +166,8 @@ export const dictionaries = {
     },
     settings: {
       title: "Settings",
-      serverUrl: "MoveX Server URL (Backend)",
-      serverHint: "Sign-in requires HTTPS. On this PC you can use http://localhost:8080.",
+      serverUrl: "AnimeView server URL",
+      serverHint: "Use https://anime-view.org for the public server or http://localhost:8080 for a local server.",
       checkConnection: "Check connection",
       connected: "Server online",
       disconnected: "Server unreachable",

@@ -113,7 +113,7 @@ impl AniLibriaProvider {
     pub fn new() -> Self {
         Self {
             client: Client::builder()
-                .user_agent(concat!("MoveX/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("AnimeView/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .expect("initialize AniLibria client"),
             recent: Default::default(),

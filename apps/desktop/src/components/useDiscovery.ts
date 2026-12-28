@@ -118,6 +118,7 @@ export type CatalogFilters = {
   status: number;
   era: number;
   length: number;
+  rating: number;
   sort: number;
 };
 
@@ -126,7 +127,7 @@ type CatalogPage = {
   total: number;
   featured: TitleSummary[];
   genres: [string, number][];
-  counts: Record<"source" | "status" | "era" | "length", number[]>;
+  counts: Record<"source" | "status" | "era" | "length" | "rating", number[]>;
 };
 
 type PageQuery = {

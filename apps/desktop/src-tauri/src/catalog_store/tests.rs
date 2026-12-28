@@ -64,6 +64,30 @@ fn request() -> Value {
 }
 
 #[test]
+fn blank_provider_names_are_repaired_in_snapshots_and_deltas() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    let mut op = upsert("mx:1", "  ");
+    op["title"]["aliases"] = json!(["", " ", "Лёд"]);
+    op["title"]["title_en"] = json!("Ice");
+    load(dir, None, 1, &[op.clone()]);
+    let detail = title(dir, "mx:1").unwrap();
+    assert_eq!(detail["title_ru"], "Ice");
+    assert_eq!(detail["aliases"], json!(["Лёд"]));
+    assert_eq!(
+        page(dir, "", request()).unwrap()["titles"][0]["title_ru"],
+        "Ice"
+    );
+
+    op["title"]["title_en"] = json!("");
+    load(dir, Some(1), 2, &[op.clone()]);
+    assert_eq!(title(dir, "mx:1").unwrap()["title_ru"], "Лёд");
+    op["title"]["aliases"] = json!([]);
+    load(dir, Some(2), 3, &[op]);
+    assert_eq!(title(dir, "mx:1").unwrap()["title_ru"], "mx:1");
+}
+
+#[test]
 fn shared_wire_delta_requires_current_base_and_removes_deleted_details() {
     let temp = tempdir().unwrap();
     let dir = temp.path();
@@ -222,7 +246,7 @@ fn filters_counts_search_sort_and_tied_pages() {
     let all = page(dir, "", req.clone()).unwrap();
     assert_eq!(
         all["counts"],
-        json!({"source":[3,2,2,1],"status":[3,1,2],"era":[3,1,1,0],"length":[3,1,2,0,1]})
+        json!({"source":[3,2,2,1],"status":[3,1,2],"era":[3,1,1,0],"length":[3,1,2,0,1],"rating":[3,0,0,0,0]})
     );
     req["limit"] = json!(1);
     req["offset"] = json!(1);
@@ -256,10 +280,12 @@ fn assigned_legacy_owner_survives_a_split_and_extra_records_abort_a_snapshot() {
     let mut right = upsert("mx:2", "Второй");
     left["title"]["id"] = json!("legacy");
     right["title"]["id"] = json!("legacy");
-    left["title"]["legacy_ids"] = json!(["legacy"]);
+    left["title"]["legacy_ids"] = json!(["legacy", "anilibria:8720"]);
+    right["title"]["sources"][0]["material_id"] = json!("8720");
     right["title"]["legacy_ids"] = json!([]);
     load(dir, None, 1, &[left.clone(), right.clone()]);
     assert_eq!(title(dir, "legacy").unwrap()["title_id"], "mx:1");
+    assert_eq!(title(dir, "anilibria:8720").unwrap()["title_id"], "mx:1");
     let (path, manifest) = package(dir, "example", None, 2, &[right.clone()]);
     let mut bytes = fs::read(&path).unwrap();
     bytes.extend(zstd::encode_all(left.to_string().as_bytes(), 1).unwrap());
@@ -271,4 +297,36 @@ fn assigned_legacy_owner_survives_a_split_and_extra_records_abort_a_snapshot() {
     assert_eq!(state(dir).unwrap().unwrap().1, 1);
     load(dir, None, 2, &[right]);
     assert!(title(dir, "legacy").unwrap().is_null());
+}
+
+#[test]
+fn ratings_survive_upgrade_and_filter_before_pagination() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    let mut a = upsert("a", "A");
+    let mut b = upsert("b", "B");
+    a["title"]["ratings"] = json!([{"source":"imdb","score":"7.9"}]);
+    b["title"]["ratings"] = json!([{"source":"shikimori","score":8},{"source":"imdb","score":7}]);
+    load(dir, None, 1, &[a, b, upsert("c", "C")]);
+    let db = Connection::open(dir.join(DB)).unwrap();
+    db.execute_batch(
+        "ALTER TABLE titles DROP COLUMN rating;
+        UPDATE summaries SET summary=json_remove(summary,'$.ratings');
+        PRAGMA user_version=0;",
+    )
+    .unwrap();
+    drop(db);
+    let mut req = request();
+    req["filters"]["sort"] = json!(6);
+    req["limit"] = json!(1);
+    let first = page(dir, "", req.clone()).unwrap();
+    assert_eq!(first["titles"][0]["id"], "b");
+    assert_eq!(first["titles"][0]["ratings"][0]["score"], 8);
+    assert_eq!(first["counts"]["rating"], json!([3, 2, 2, 1, 0]));
+    req["filters"]["sort"] = json!(7);
+    assert_eq!(page(dir, "", req.clone()).unwrap()["titles"][0]["id"], "a");
+    req["filters"]["rating"] = json!(3);
+    let filtered = page(dir, "", req).unwrap();
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["titles"][0]["id"], "b");
 }

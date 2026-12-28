@@ -13,13 +13,13 @@ function CatalogProgress({ catalog, locale }: Props) {
     not_ready: "The server is preparing the catalog. Try again later.",
     storage: "Can't save the catalog. Check available disk space and permissions.",
     invalid: "Catalog verification failed. Download the catalog again.",
-    upgrade: "Update MoveX to use this catalog version.",
+    upgrade: "Update AnimeView to use this catalog version.",
   } : {
     network: status?.revision != null ? "Сервер недоступен. Открыта локальная копия каталога." : "Нет связи с сервером. Проверьте подключение.",
     not_ready: "Сервер готовит каталог. Повторите попытку позже.",
     storage: "Не удалось сохранить каталог. Проверьте место на диске и права на запись.",
     invalid: "Каталог не прошёл проверку. Загрузите его заново.",
-    upgrade: "Для этой версии каталога нужно обновить MoveX.",
+    upgrade: "Для этой версии каталога нужно обновить AnimeView.",
   };
   const phases = en ? {
     checking: "Checking for updates…", downloading: "Downloading catalog…", importing: "Importing catalog…",

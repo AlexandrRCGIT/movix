@@ -36,7 +36,13 @@ fn read<T>(dir: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Result<Optio
     if !path.try_exists()? {
         return Ok(None);
     }
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 0 {
+        let mut writer = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let tx = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        import::upgrade(&tx)?;
+        tx.commit()?;
+    }
     // Consistent data across all statements, even during a delta import.
     let tx = db.unchecked_transaction()?;
     f(&tx).map(Some)

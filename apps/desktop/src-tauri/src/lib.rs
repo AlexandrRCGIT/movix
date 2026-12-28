@@ -579,6 +579,11 @@ async fn player_set_volume(state: State<'_, AppCoreState>, volume: f64) -> Resul
 }
 
 #[tauri::command]
+async fn player_set_fill(state: State<'_, AppCoreState>, fill: bool) -> Result<(), String> {
+    state.player.set_fill(fill)
+}
+
+#[tauri::command]
 async fn player_set_speed(state: State<'_, AppCoreState>, speed: f64) -> Result<(), String> {
     state.player.set_speed(speed)
 }
@@ -755,6 +760,7 @@ pub fn run() {
             player_set_pause,
             player_seek,
             player_set_volume,
+            player_set_fill,
             player_set_speed,
             player_set_anime4k,
             player_stop,
@@ -767,6 +773,15 @@ pub fn run() {
             clear_torrent_cache,
         ])
         .setup(|app| {
+            // A failed frontend load must not leave an invisible process running.
+            if let Some(main) = app.get_webview_window("main") {
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                    if matches!(main.is_visible(), Ok(false)) {
+                        let _ = main.show();
+                    }
+                });
+            }
             // Paint the host behind mpv. The WebView must remain transparent.
             #[cfg(target_os = "windows")]
             if let Some(main) = app.get_webview_window("main") {
