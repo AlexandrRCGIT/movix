@@ -8,6 +8,14 @@ fn text(v: &Value) -> Option<&str> {
     v.as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
+fn scalar(v: &Value) -> &Value {
+    if v.is_array() || v.is_object() {
+        &Value::Null
+    } else {
+        v
+    }
+}
+
 fn first<'a>(values: &[&'a Value]) -> Option<&'a str> {
     values.iter().find_map(|v| text(v))
 }
@@ -198,8 +206,8 @@ fn kodik_seasons(v: &Value, material_available: bool) -> Vec<Value> {
                 .is_some_and(|ids| ids.iter().any(|n| label(n).as_deref() == Some(e)));
             let link = player(if ep.is_string() { ep } else { &ep["link"] });
             episodes.push(json!({"id":id(&ep["id"]).unwrap_or_else(|| format!("{s}/{e}")),
-                "label":e, "title":ep["title"], "date":first(&[&ep["aired_at"],&ep["released_at"]]),
-                "duration":ep["duration"], "available":available && !blocked && !restricted(ep) && !link.is_null(),
+                "label":e, "title":scalar(&ep["title"]), "date":first(&[&ep["aired_at"],&ep["released_at"]]),
+                "duration":scalar(&ep["duration"]), "available":available && !blocked && !restricted(ep) && !link.is_null(),
                 "player":link, "screenshots":images(&ep["screenshots"],"screenshot",false),
                 "preview":resource(&ep["preview"],"preview",false),
                 "opening":fields(&ep["opening"], &["start","stop","end"]), "ending":fields(&ep["ending"], &["start","stop","end"])
@@ -223,25 +231,25 @@ fn kodik(v: &Value) -> Result<Value> {
         source_available && (seasons.is_empty() || seasons.iter().any(|s| s["available"] == true));
     let ratings: Vec<_> = ["shikimori", "kinopoisk", "imdb", "mydramalist"].into_iter().filter_map(|kind| {
         let score = m.get(format!("{kind}_rating"))?;
-        (!score.is_null()).then(||json!({"source":kind,"score":score,"votes":m[format!("{kind}_votes")].as_u64().or_else(||m[format!("{kind}_rating_votes")].as_u64())}))
+        (!score.is_null()).then(||json!({"source":kind,"score":scalar(score),"votes":([format!("{kind}_votes"),format!("{kind}_rating_votes"),format!("{kind}_rating_count")]).iter().find_map(|k|m[k].as_u64())}))
     }).collect();
     let mut data = json!({
         "id":mid,"material_id":mid,"provider":KODIK,"shikimori_id":external_id(&v["shikimori_id"]),
-        "kinopoisk_id":external_id(&v["kinopoisk_id"]),"imdb_id":v["imdb_id"],"mdl_id":external_id(&v["mdl_id"]),
-        "title_ru":title, "title_orig":v["title_orig"],"title_en":first(&[&m["title_en"],&m["anime_title_eng"],&v["title_orig"]]),
-        "aliases":strings(&[&v["other_title"],&m["other_titles"],&m["other_titles_en"],&m["other_titles_jp"],&m["anime_title"],&m["title"]]),
-        "year":v["year"],"format":first(&[&m["anime_kind"]]).unwrap_or(if v["type"]=="anime" {"movie"} else {"tv"}).to_uppercase(),
-        "season":m["season"],"genres":strings(&[&m["genres"],&m["anime_genres"],&m["all_genres"]]),
+        "kinopoisk_id":external_id(&v["kinopoisk_id"]),"imdb_id":scalar(&v["imdb_id"]),"mdl_id":external_id(&v["mdl_id"]),
+        "title_ru":title, "title_orig":scalar(&v["title_orig"]),"title_en":first(&[&m["title_en"],&m["anime_title_eng"],&v["title_orig"]]),
+        "aliases":strings(&[&m["title_en"],&m["title_jp"],&m["anime_title_eng"],&v["other_title"],&m["other_titles"],&m["other_titles_en"],&m["other_titles_jp"],&m["anime_title"],&m["title"]]),
+        "year":scalar(&v["year"]),"format":first(&[&m["anime_kind"]]).unwrap_or(if v["type"]=="anime" {"movie"} else {"tv"}).to_uppercase(),
+        "season":scalar(&m["season"]),"genres":strings(&[&m["genres"],&m["anime_genres"],&m["all_genres"]]),
         "synopsis":first(&[&m["description"],&m["anime_description"]]),"descriptions":fields(m,&["description","anime_description"]),
         "status":match first(&[&m["anime_status"],&m["all_status"]]) {Some("ongoing")=>Some("Онгоинг"),Some("released")=>Some("Завершён"),s=>s},
         "dates":fields(m,&["premiere_world","premiere_ru","premiere_digital","aired_at","released_at","anime_aired_at","anime_released_at"]),
-        "next_episode":m["next_episode_at"],"duration":m["duration"],"studios":strings(&[&m["anime_studios"]]),"countries":strings(&[&m["countries"]]),
+        "next_episode":first(&[&m["next_episode_at"],&m["anime_next_episode_at"]]),"duration":scalar(&m["duration"]),"studios":strings(&[&m["anime_studios"]]),"countries":strings(&[&m["countries"]]),
         "age":fields(m,&["minimal_age","rating_mpaa","rating_mpaa_kinopoisk"]),"ratings":ratings,
         "franchise":strings(&[&m["franchise"],&m["franchises"]]),"related":relations(&m["related"]),
-        "episodes_count":m["episodes_total"],"episodes_aired":m["episodes_aired"],"poster":resource(m.get("anime_poster_url").filter(|p|p.is_string()).unwrap_or(&m["poster_url"]),"poster",false),
+        "episodes_count":scalar(&m["episodes_total"]),"episodes_aired":scalar(&m["episodes_aired"]),"poster":resource(m.get("anime_poster_url").filter(|p|p.is_string()).unwrap_or(&m["poster_url"]),"poster",false),
         "screenshots":images(&v["screenshots"],"screenshot",false),"backdrops":images(&m["screenshots"],"background",false),
-        "translation":fields(&v["translation"], &["id","title","type"]),"quality":v["quality"],"player":player(&v["link"]),
-        "seasons":seasons,"available":available,"blocked_countries":strings(&[&v["blocked_countries"]]),"created_at":v["created_at"]
+        "translation":fields(&v["translation"], &["id","title","type"]),"quality":scalar(&v["quality"]),"player":player(&v["link"]),
+        "seasons":seasons,"available":available,"blocked_countries":strings(&[&v["blocked_countries"]]),"created_at":scalar(&v["created_at"])
     });
     data["available_episodes"] = json!(episode_count(&data));
     Ok(data)
@@ -282,17 +290,17 @@ fn episode_count(v: &Value) -> usize {
 fn ani(v: &Value) -> Result<Value> {
     let mid = external_id(&v["id"]).ok_or("missing AniLibria release ID")?;
     let mut data = json!({
-        "id":mid,"material_id":mid,"provider":ANI,"shikimori_id":external_id(&v["shikimori"]["id"]), "kinopoisk_id":external_id(&v["kinopoisk_id"]),"imdb_id":v["imdb_id"],
-        "title_ru":v["name"]["main"],"title_en":v["name"]["english"],"title_orig":v["name"]["original"],
+        "id":mid,"material_id":mid,"provider":ANI,"shikimori_id":external_id(&v["shikimori"]["id"]), "kinopoisk_id":external_id(&v["kinopoisk_id"]),"imdb_id":scalar(&v["imdb_id"]),
+        "title_ru":scalar(&v["name"]["main"]),"title_en":scalar(&v["name"]["english"]),"title_orig":scalar(&v["name"]["original"]),
         "aliases":strings(&[&v["name"]["alternative"],&v["name"]["original"],&v["names"]]),
-        "year":v["year"],"format":text(&v["type"]["value"]).map(str::to_uppercase),"season":v["season"]["description"],
-        "genres":strings(&[&v["genres"]]),"synopsis":v["description"],"episodes_count":v["episodes_total"],
-        "dates":fields(v,&["publish_day","fresh_at","aired_at","released_at","created_at"]),"next_episode":v["next_episode_at"],
+        "year":scalar(&v["year"]),"format":text(&v["type"]["value"]).map(str::to_uppercase),"season":scalar(&v["season"]["description"]),
+        "genres":strings(&[&v["genres"]]),"synopsis":scalar(&v["description"]),"episodes_count":scalar(&v["episodes_total"]),
+        "dates":fields(v,&["publish_day","fresh_at","aired_at","released_at","created_at"]),"next_episode":scalar(&v["next_episode_at"]),
         "status":v["is_ongoing"].as_bool().map(|b| if b {"Онгоинг"}else{"Завершён"}),
-        "duration":v["average_duration_of_episode"],"age":fields(&v["age_rating"],&["value","label","description"]),
+        "duration":scalar(&v["average_duration_of_episode"]),"age":fields(&v["age_rating"],&["value","label","description"]),
         "studios":strings(&[&v["studios"]]),"countries":strings(&[&v["countries"]]),"franchise":strings(&[&v["franchises"],&v["franchise"]]),"related":relations(&v["related"]),
         "poster":resource(&v["poster"],"poster",true),"backdrops":images(&v["background_covers"],"background",true),
-        "preview":resource(&v["latest_episode"]["preview"],"preview",true),"release_id":mid,
+        "latest_episode":fields(&v["latest_episode"],&["id","ordinal","name","aired_at","updated_at"]),"preview":resource(&v["latest_episode"]["preview"],"preview",true),"release_id":mid,
         "available":!restricted(v),"blocked_countries":strings(&[&v["blocked_countries"]]),"updated_at":first(&[&v["updated_at"], &v["fresh_at"]])
     });
     if let Some(torrents) = v["torrents"].as_array() {
@@ -319,9 +327,14 @@ fn ani(v: &Value) -> Result<Value> {
                 && ["hls_480", "hls_720", "hls_1080"]
                     .iter()
                     .any(|key| text(&ep[*key]).is_some());
+            let known_availability = restricted(v)
+                || restricted(ep)
+                || ["hls_480", "hls_720", "hls_1080"]
+                    .iter()
+                    .any(|key| ep.get(*key).is_some());
             seasons.entry(s).or_default().push(json!({
-                "id":eid,"label":label(&ep["ordinal"]).or_else(||label(&ep["name"])),"title":ep["name"],
-                "date":first(&[&ep["aired_at"],&ep["created_at"],&ep["updated_at"]]),"duration":ep["duration"],"available":playable,
+                "id":eid,"label":label(&ep["ordinal"]).or_else(||label(&ep["name"])),"title":scalar(&ep["name"]),
+                "date":first(&[&ep["aired_at"],&ep["created_at"],&ep["updated_at"]]),"duration":scalar(&ep["duration"]),"available":known_availability.then_some(playable),
                 "preview":resource(&ep["preview"],"preview",true),"opening":fields(&ep["opening"],&["start","stop","end"]),
                 "ending":fields(&ep["ending"],&["start","stop","end"]),"qualities":(["480","720","1080"]).into_iter().filter(|q|text(&ep[format!("hls_{q}")]).is_some()).collect::<Vec<_>>()
             }));
@@ -346,6 +359,22 @@ fn sanitize(v: &mut Value) {
                 .join(" ");
         }
         _ => {}
+    }
+}
+
+pub(super) fn episode_availability(row: &mut Value) {
+    if let Some(seasons) = row["seasons"].as_array_mut() {
+        for season in seasons {
+            if let Some(eps) = season["episodes"].as_array_mut() {
+                for ep in eps.iter_mut() {
+                    if ep["available"].is_null() {
+                        ep["available"] = json!(false);
+                    }
+                }
+                season["available"] = json!(eps.iter().any(|ep| ep["available"] == true));
+            }
+        }
+        row["available_episodes"] = json!(episode_count(row));
     }
 }
 

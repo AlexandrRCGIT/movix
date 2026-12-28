@@ -10,7 +10,7 @@ use tokio::time::sleep;
 
 use super::{
     next_cursor,
-    normalize::{enrich, normalize, player_path},
+    normalize::{enrich, episode_availability, normalize, player_path},
     storage::{self, Material, Page, Pass},
     Result, ANI, KODIK,
 };
@@ -201,9 +201,15 @@ async fn ani_material(db: &SqlitePool, state: &KodikState, raw: Value) -> Result
         .map(|(data, _, _)| serde_json::from_str(&data))
         .transpose()?
         .unwrap_or_default();
+    let saved_restriction = item.get("available").cloned();
     enrich(&mut item, &summary);
+    if !has_restriction(&raw) {
+        if let Some(saved) = saved_restriction {
+            item["available"] = saved;
+        }
+    }
     let mut retry_detail = false;
-    if item["available"] != false {
+    if summary["available"] != false {
         match detail(state, id, &mut item).await {
             Ok(()) => {}
             Err(e)
@@ -230,6 +236,19 @@ async fn ani_material(db: &SqlitePool, state: &KodikState, raw: Value) -> Result
     })
 }
 
+fn has_restriction(value: &Value) -> bool {
+    [
+        "is_blocked",
+        "blocked",
+        "available",
+        "is_available",
+        "is_blocked_by_geo",
+        "is_blocked_by_copyrights",
+    ]
+    .iter()
+    .any(|k| value.get(k).is_some())
+}
+
 async fn detail(state: &KodikState, id: &str, item: &mut Value) -> Result<()> {
     // Limit sustained request rate in addition to the two-request concurrency cap.
     sleep(Duration::from_millis(220)).await;
@@ -250,23 +269,14 @@ async fn detail(state: &KodikState, id: &str, item: &mut Value) -> Result<()> {
     if patch["id"] != id {
         return Err("unexpected AniLibria detail ID".into());
     }
-    if ![
-        "is_blocked",
-        "blocked",
-        "available",
-        "is_available",
-        "is_blocked_by_geo",
-        "is_blocked_by_copyrights",
-    ]
-    .iter()
-    .any(|k| detail.get(k).is_some())
-    {
+    if !has_restriction(&detail) {
         patch.as_object_mut().unwrap().remove("available");
     }
     if detail.get("blocked_countries").is_none() {
         patch.as_object_mut().unwrap().remove("blocked_countries");
     }
     enrich(item, &patch);
+    episode_availability(item);
     Ok(())
 }
 
