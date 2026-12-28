@@ -133,15 +133,17 @@ pub(super) fn kodik_page(pass: &Pass, v: &Value) -> Result<Page> {
     let mut head = pass.head.clone();
     let mut tail = pass.tail.clone();
     let mut done = false;
+    let mut previous = tail.clone();
     let mut items = Vec::new();
     for row in rows {
         let stamp = storage::utc(&row["updated_at"])?;
-        if tail.as_ref().is_some_and(|last| last < &stamp) {
+        if previous.as_ref().is_some_and(|last| last < &stamp) {
             return Err("non-descending Kodik timestamps".into());
         }
+        previous = Some(stamp.clone());
         if !pass.full && pass.watermark.as_ref().is_some_and(|last| &stamp < last) {
             done = true;
-            break;
+            continue;
         }
         head.get_or_insert_with(|| stamp.clone());
         tail = Some(stamp.clone());

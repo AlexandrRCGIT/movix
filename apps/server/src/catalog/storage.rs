@@ -126,8 +126,18 @@ pub(super) async fn postpone(
     if discard {
         clear_pass(&mut tx, source).await?;
     }
+    let due = Utc::now().timestamp().saturating_add(delay);
+    // A provider backoff gates the release-detail queue as well as listings.
+    if source == ANI {
+        sqlx::query("UPDATE collector_material SET detail_due=? WHERE source=? AND detail_due<?")
+            .bind(due)
+            .bind(source)
+            .bind(due)
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query("UPDATE collector_state SET due=? WHERE source=?")
-        .bind(Utc::now().timestamp().saturating_add(delay))
+        .bind(due)
         .bind(source)
         .execute(&mut *tx)
         .await?;
