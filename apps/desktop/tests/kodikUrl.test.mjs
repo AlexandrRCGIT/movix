@@ -21,3 +21,9 @@ test("paths cannot override the configured host", () => {
     assert.equal(playerOrigin(bad), null);
   }
 });
+
+test("rejects encoded traversal, credentials and path separators", () => {
+  for (const path of ["/seria/a/../b", "/seria/%2e%2e/b", "/video/%252fhost", "/serial/path%5cname", "//a:b@host.example/video/id"]) {
+    assert.equal(episodePath(path), null);
+  }
+});

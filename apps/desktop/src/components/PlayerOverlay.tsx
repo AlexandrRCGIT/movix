@@ -5,6 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronLeft,
+  Crop,
+  Scan,
   FastForward,
   Gauge,
   ListVideo,
@@ -37,7 +39,7 @@ export interface VoiceoverOption {
 interface PlayerOverlayProps {
   backdrop?: string | null;
   locale: "ru" | "en";
-  onStarted?: () => void;
+  onProgress?: (position: number, duration: number) => void;
   actionAt?: number;
   titleId: string;
   titleName: string;
@@ -88,7 +90,7 @@ function formatTime(sec: number): string {
 export function PlayerOverlay({
   backdrop,
   locale,
-  onStarted,
+  onProgress,
   actionAt,
   titleId,
   titleName,
@@ -106,6 +108,10 @@ export function PlayerOverlay({
   labels,
 }: PlayerOverlayProps) {
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [fillWindow, setFill] = useState(() => localStorage.getItem("movex_video_fit") !== "contain");
+  const fitLabel = locale === "en"
+    ? (fillWindow ? "Show full frame" : "Fill window")
+    : (fillWindow ? "Показать весь кадр" : "Заполнить окно");
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [upscale, setUpscale] = useState<string>("off");
@@ -151,12 +157,32 @@ export function PlayerOverlay({
       setControlsVisible(true);
     }, labels.playbackError);
   const prebuffering = ["loading", "restoring", "waiting"].includes(state.phase);
+  const checkpoint = () => {
+    if (!recorded.current) return;
+    const { position_sec, duration_sec, eof_reached } = current.current;
+    const duration = duration_sec || episode.duration_sec || 0;
+    onProgress?.(eof_reached && duration ? duration : position_sec, duration);
+  };
+  useLayoutEffect(() => {
+    recorded.current = false;
+    const timer = window.setInterval(() => {
+      if (!current.current.paused) checkpoint();
+    }, 12000);
+    window.addEventListener("pagehide", checkpoint);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", checkpoint);
+      checkpoint();
+      recorded.current = false;
+    };
+  }, [episode.id, titleId]);
   useEffect(() => {
-    if (!recorded.current && state.phase === "playing" && state.video_ready) {
+    const player = current.current;
+    if (!recorded.current && player.phase === "playing" && player.video_ready) {
       recorded.current = true;
-      onStarted?.();
-    }
-  }, [state.phase, state.video_ready, onStarted]);
+      checkpoint();
+    } else if (player.paused || player.eof_reached) checkpoint();
+  }, [state.phase, state.video_ready, state.paused, state.eof_reached, state.paused && state.position_sec]);
   const fill = Math.min(1, state.cache_duration_sec / (state.target_sec || 3));
   const lastSeekSentRef = useRef<number>(0);
   const lastNonZeroVolumeRef = useRef<number>(100);
@@ -202,6 +228,11 @@ export function PlayerOverlay({
       handleSetVolume(lastNonZeroVolumeRef.current || 100);
     }
   };
+
+  useEffect(() => {
+    if (embed || !state.video_ready) return;
+    void invoke("player_set_fill", { fill: fillWindow }).catch(console.error);
+  }, [embed, state.video_ready, fillWindow]);
 
   const handleSetSpeed = (sp: number) => {
     setState((prev) => ({ ...prev, speed: sp }));
@@ -421,7 +452,7 @@ export function PlayerOverlay({
     voiceovers.some(v => v.id === "anilibria") ? (
       <button type="button" className="shrink-0 rounded-full bg-white px-4 py-2 text-xs font-semibold text-black cursor-pointer"
         onClick={() => transitionTo(() => onChangeVoiceover("anilibria"))}>
-        AniLibria · {labels.episode} {episode.number}
+        AniLibria · {labels.episode} {episode.label ?? episode.number}
       </button>
     ) : null;
 
@@ -462,7 +493,7 @@ export function PlayerOverlay({
               {titleName}
             </h1>
             <span className="text-[13px] text-dark-on-surface-variant shrink-0 truncate max-w-[260px]">
-              {labels.episode} {episode.number}
+              {labels.episode} {episode.label ?? episode.number}
               {episode.name ? ` • ${episode.name}` : ""}
             </span>
           </div>
@@ -494,6 +525,16 @@ export function PlayerOverlay({
             </button>
           )}
 
+          {!embed && (
+            <button type="button" title={fitLabel} aria-label={fitLabel}
+              className="episode-toggle flex size-8 items-center justify-center rounded-full"
+              onClick={() => {
+                localStorage.setItem("movex_video_fit", fillWindow ? "contain" : "cover");
+                setFill(!fillWindow);
+              }}>
+              {fillWindow ? <Scan size={16} /> : <Crop size={16} />}
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -525,10 +566,16 @@ export function PlayerOverlay({
         >
           {embed && <KodikFrame key={embed} src={embed} onTime={embedTime}
             onStarted={() => {
-              if (!recorded.current) onStarted?.();
+              current.current = { ...current.current, paused: false, eof_reached: false };
               recorded.current = true;
+              checkpoint();
             }}
-            onEnd={() => { if (autoplayEnabled && hasNextEpisode) setNextCountdown(5); }} />}
+            onPause={() => { current.current = { ...current.current, paused: true }; checkpoint(); }}
+            onEnd={() => {
+              current.current = { ...current.current, eof_reached: true };
+              checkpoint();
+              if (autoplayEnabled && hasNextEpisode) setNextCountdown(5);
+            }} />}
           {!embed && (!revealed || prebuffering || state.buffering) && !error && (
             <div
               onClick={(e) => e.stopPropagation()}
@@ -537,7 +584,7 @@ export function PlayerOverlay({
             >
               {!revealed && <>
                 <span className="text-xs font-semibold tracking-widest uppercase text-blue-300">
-                  {labels.episode} {episode.number}
+                  {labels.episode} {episode.label ?? episode.number}
                 </span>
                 <strong className="line-clamp-2 text-3xl tracking-tight">{episode.name || titleName}</strong>
               </>}

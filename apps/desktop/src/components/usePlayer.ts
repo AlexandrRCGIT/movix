@@ -16,21 +16,22 @@ const config = () => invoke<{ events: boolean; trace: boolean }>("player_config"
 
 export function usePlayer(titleId: string, episode: Episode, actionAt: number | undefined,
   visible: boolean, onEnd: () => void, onReset: () => void, failure: string) {
-  const kodikLink = embedUrl(episode.kodik_origin, episode.kodik_path);
+
   const [state, setState] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [embed, setEmbed] = useState<string | null>(null);
   const [sources, setSources] = useState<StreamSource[]>([]);
   const [selectedQuality, setSelectedQuality] = useState("");
-  const [request, setRequest] = useState<{ source?: StreamSource; at: number; actionAt?: number }>();
+  const [request, setRequest] = useState<{ source?: StreamSource; at: number; actionAt?: number; refreshed?: boolean }>();
   const current = useRef(initial);
   const session = useRef(0);
   const order = useRef(0);
   const mark = useRef<(event: string) => void>(() => {});
   const callbacks = useRef({ visible, onEnd, onReset, failure });
   callbacks.current = { visible, onEnd, onReset, failure };
-  const lastEpisode = useRef(episode.number);
-  const pending = useRef({ paused: false, resume: 0, force: false });
+  const episodeKey = JSON.stringify([episode.season, episode.label ?? episode.number]);
+  const lastEpisode = useRef(episodeKey);
+  const pending = useRef({ paused: false, resume: episode.resume_sec ?? 0, force: false });
   const paint = useRef(0);
   const ready = useRef(false);
   const queuedSeek = useRef<number | null>(null);
@@ -48,10 +49,12 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
     const choice = request?.actionAt === actionAt ? request : undefined;
     const start = choice?.at ?? actionAt ?? performance.now();
     const source = choice?.source;
-    if (lastEpisode.current !== episode.number) {
-      pending.current = { paused: false, resume: 0, force: false };
+    let kodikLink = embedUrl(episode.kodik_origin, episode.kodik_path);
+    let checkedOrigin = !!choice?.refreshed;
+    if (lastEpisode.current !== episodeKey) {
+      pending.current = { paused: false, resume: episode.resume_sec ?? 0, force: false };
     }
-    lastEpisode.current = episode.number;
+    lastEpisode.current = episodeKey;
     ready.current = false;
     queuedSeek.current = null;
     current.current = { ...initial, session_id: id, paused: pending.current.paused,
@@ -84,6 +87,19 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
     const fail = (reason?: unknown) => {
       if (!active()) return;
       mark.current("error");
+      if (episode.kodik_path && episode.catalog_server && !checkedOrigin && reason !== "kodik_region") {
+        checkedOrigin = true;
+        window.clearTimeout(timeout);
+        void invoke<string | null>("catalog_origin", { serverUrl: episode.catalog_server, refresh: true })
+          .then(origin => {
+            if (!active()) return;
+            const updated = embedUrl(origin, episode.kodik_path);
+            if (updated && updated !== kodikLink) {
+              setRequest({ at: performance.now(), actionAt, refreshed: true });
+            } else fail(reason);
+          }).catch(() => fail(reason));
+        return;
+      }
       stop();
       if (reason === "kodik_region") {
         setError("kodik_region");
@@ -144,11 +160,17 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
         unlisten = off ?? undefined;
       }
       mark.current("source_request");
+      if (episode.kodik_path && episode.catalog_server) {
+        const origin = await invoke<string | null>("catalog_origin", { serverUrl: episode.catalog_server, refresh: false });
+        if (!active()) return;
+        kodikLink = embedUrl(origin, episode.kodik_path);
+        if (!kodikLink) return fail();
+      }
       const list = source ? [source] : episode.stream_url
         ? [{ kind: "mp4" as const, quality: "Torrent", url: episode.stream_url, label: "Torrent" }]
         : kodikLink
           ? await invoke<StreamSource[]>("extract_kodik_streams", { embedUrl: kodikLink, sessionId: id })
-          : await invoke<StreamSource[]>("get_stream_sources", { titleId, episodeNumber: episode.number, sessionId: id });
+          : await invoke<StreamSource[]>("get_stream_sources", { titleId, episodeNumber: Math.max(1, Math.round(episode.number)), episodeId: episode.source_episode_id ?? null, sessionId: id });
       if (!active()) return;
       mark.current("source");
       if (!list.length) return fail();
@@ -178,7 +200,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
       }
     })().catch(fail);
     return stop;
-  }, [titleId, episode.number, episode.id, kodikLink, episode.stream_url, request, actionAt]);
+  }, [titleId, episode.number, episode.id, episode.kodik_path, episode.kodik_origin, episode.catalog_server, episode.stream_url, request, actionAt]);
 
   function pause(paused: boolean) {
     const sessionId = session.current;
@@ -217,7 +239,8 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
     state, setState, error, setError, sources, selectedQuality, current, pause, seek, embed,
     embedTime: (seconds: number, duration: boolean) => {
       if (!duration) pending.current.resume = seconds;
-      setState(previous => duration ? { ...previous, duration_sec: seconds } : { ...previous, position_sec: seconds });
+      current.current = { ...current.current, [duration ? "duration_sec" : "position_sec"]: seconds };
+      setState(current.current);
     },
     closePlayer: () => { mark.current("close"); close.current(); },
     switchQuality: (quality: string) => {

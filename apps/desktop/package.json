@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:public": "tsc && vite build --mode public",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "tsc -p tests && node tests/contracts.ts && node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

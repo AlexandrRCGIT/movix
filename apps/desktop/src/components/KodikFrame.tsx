@@ -4,6 +4,7 @@ interface Props {
   src: string;
   onStarted: () => void;
   onTime: (sec: number, duration: boolean) => void;
+  onPause: () => void;
   onEnd: () => void;
 }
 
@@ -18,6 +19,7 @@ export function KodikFrame(props: Props) {
       if (event.source !== frame.current?.contentWindow || event.origin !== origin) return;
       const { key, value } = event.data ?? {};
       if (key === "kodik_player_video_started" || key === "kodik_player_play") callbacks.current.onStarted();
+      if (key === "kodik_player_pause") callbacks.current.onPause();
       if (key === "kodik_player_video_ended" && !ended) {
         ended = true;
         callbacks.current.onEnd();

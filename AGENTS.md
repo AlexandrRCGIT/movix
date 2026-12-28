@@ -12,7 +12,7 @@ MoveX is a Rust 2021 workspace with a React desktop client.
 
 ## Build and Development
 
-From the repository root, copy `.env.example` to `.env` on first setup. Keep local credentials out of Git.
+Run `./infra/init-env.sh` from the root on first setup. Keep local credentials out of Git. See `docs/local-dev.md` for Docker volumes and HTTPS.
 
 - `docker compose up -d --build` builds and starts the API and PostgreSQL.
 - `curl http://localhost:8080/health` should return `{"status":"ok"}`.
@@ -30,7 +30,7 @@ Use four spaces in Rust, `snake_case` for modules and functions, and `PascalCase
 
 ## Testing
 
-The repository has no automated tests, frontend test runner, or coverage threshold yet. Add Rust unit tests beside the code in a `#[cfg(test)]` module using `#[test]`. Name tests after behavior, such as `rejects_expired_token`. Run `cargo test --workspace` from the root. For playback changes, verify play, pause, and seeking in the native client.
+Run `cargo test --workspace` from the root and `npm test` from `apps/desktop` with Node.js 22.18+. Place Rust tests beside the implementation in a `#[cfg(test)]` module. Use `apps/desktop/tests/*.test.mjs` for Node tests. Share wire examples through `crates/shared/fixtures/`. For playback changes, verify play, pause, and seeking in the native client.
 
 ## Commits and Pull Requests
 

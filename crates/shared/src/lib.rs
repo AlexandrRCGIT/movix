@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod catalog;
 pub mod library;
 pub mod provider;
 pub mod watch_party;

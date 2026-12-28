@@ -1,6 +1,5 @@
 # Rust
 target/
-Cargo.lock
 **/*.rs.bk
 
 # Node / Frontend
@@ -12,6 +11,7 @@ dist-ssr/
 # Tauri
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/libmpv-2.dll
 
 # Env & secrets
 .env

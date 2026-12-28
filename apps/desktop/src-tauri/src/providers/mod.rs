@@ -13,5 +13,6 @@ pub trait AnimeProvider: Send + Sync {
         &self,
         title_id: &str,
         episode_number: u32,
+        episode_id: Option<&str>,
     ) -> Result<Vec<StreamSource>, String>;
 }

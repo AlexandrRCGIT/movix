@@ -1,0 +1,14 @@
+services:
+  server:
+    image: ${MOVEX_IMAGE:?Specify the release image}
+    build: !reset null
+    environment:
+      MOVEX_ENV: production
+      MOVEX_PUBLIC_BASE: https://anime-view.org
+      KODIK_API_TOKEN: ${KODIK_API_TOKEN:?Set the provider token}
+  caddy:
+    ports: !override
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/Caddyfile.production:/etc/caddy/Caddyfile:ro

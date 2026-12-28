@@ -57,7 +57,8 @@ pub async fn extract_m3u8_sources(
         .await
         .map_err(|e| e.to_string())?;
 
-    if html.contains("Видео запрещено к просмотру в данной стране") {
+    if html.contains("Видео запрещено к просмотру в данной стране")
+    {
         return Err("kodik_region".into());
     }
 

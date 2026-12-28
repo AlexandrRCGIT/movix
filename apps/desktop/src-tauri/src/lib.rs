@@ -1,4 +1,8 @@
+mod accounts;
+mod catalog_store;
+mod catalog_sync;
 mod image_cache;
+mod library_store;
 mod player;
 mod providers;
 mod torrent;
@@ -84,12 +88,13 @@ async fn get_stream_sources(
     state: State<'_, AppCoreState>,
     title_id: String,
     episode_number: u32,
+    episode_id: Option<String>,
     session_id: u64,
 ) -> Result<Vec<StreamSource>, String> {
     let mut stopped = state.stopped.subscribe();
     tokio::select! {
         _ = stopped.wait_for(|id| *id >= session_id) => Err("Cancelled".into()),
-        result = state.provider.get_stream_sources(&title_id,episode_number) => result,
+        result = state.provider.get_stream_sources(&title_id,episode_number,episode_id.as_deref()) => result,
     }
 }
 
@@ -574,6 +579,11 @@ async fn player_set_volume(state: State<'_, AppCoreState>, volume: f64) -> Resul
 }
 
 #[tauri::command]
+async fn player_set_fill(state: State<'_, AppCoreState>, fill: bool) -> Result<(), String> {
+    state.player.set_fill(fill)
+}
+
+#[tauri::command]
 async fn player_set_speed(state: State<'_, AppCoreState>, speed: f64) -> Result<(), String> {
     state.player.set_speed(speed)
 }
@@ -728,6 +738,13 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
+            accounts::profile,
+            catalog_sync::catalog_status,
+            catalog_sync::catalog_sync,
+            catalog_sync::catalog_origin,
+            catalog_sync::catalog_title,
+            catalog_sync::catalog_page,
+            catalog_sync::catalog_resolve,
             search_anime,
             discovery_page,
             title_bundle,
@@ -743,6 +760,7 @@ pub fn run() {
             player_set_pause,
             player_seek,
             player_set_volume,
+            player_set_fill,
             player_set_speed,
             player_set_anime4k,
             player_stop,
@@ -755,6 +773,15 @@ pub fn run() {
             clear_torrent_cache,
         ])
         .setup(|app| {
+            // A failed frontend load must not leave an invisible process running.
+            if let Some(main) = app.get_webview_window("main") {
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                    if matches!(main.is_visible(), Ok(false)) {
+                        let _ = main.show();
+                    }
+                });
+            }
             // Paint the host behind mpv. The WebView must remain transparent.
             #[cfg(target_os = "windows")]
             if let Some(main) = app.get_webview_window("main") {

@@ -2,6 +2,39 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomProvider {
+    Kodik,
+    Anilibria,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomTorrent {
+    pub torrent_id: u64,
+    pub file_index: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomMedia {
+    pub title_id: String,
+    pub provider: RoomProvider,
+    pub material_id: String,
+    pub translation_id: Option<String>,
+    pub season: String,
+    pub episode_id: String,
+    pub torrent: Option<RoomTorrent>,
+}
+
+pub type CreateRoomRequest = RoomMedia;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRoomResponse {
+    pub room_code: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchPartyMember {
     pub user_id: Uuid,
@@ -13,58 +46,68 @@ pub struct WatchPartyMember {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchPartyState {
     pub room_code: String,
+    pub event_id: u64,
     pub host_id: Uuid,
-    pub provider: String,
-    pub title_id: String,
-    pub episode_number: u32,
+    pub host_deadline: Option<DateTime<Utc>>,
+    pub media: RoomMedia,
     pub is_playing: bool,
     pub position_sec: f64,
+    pub playback_rate: f64,
     pub updated_at: DateTime<Utc>,
     pub members: Vec<WatchPartyMember>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CreateRoomRequest {
-    pub provider: String,
-    pub title_id: String,
-    pub episode_number: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CreateRoomResponse {
-    pub room_code: String,
+pub struct ClientWsFrame {
+    pub seq: u64,
+    #[serde(flatten)]
+    pub command: ClientWsMessage,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientWsMessage {
-    Play { position_sec: f64 },
-    Pause { position_sec: f64 },
-    Seek { position_sec: f64 },
+    Play {
+        position_sec: f64,
+    },
+    Pause {
+        position_sec: f64,
+    },
+    Seek {
+        position_sec: f64,
+    },
+    SetRate {
+        playback_rate: f64,
+    },
     ChangeEpisode {
-        provider: String,
-        title_id: String,
-        episode_number: u32,
+        media: RoomMedia,
     },
     Heartbeat {
         position_sec: f64,
         is_buffering: bool,
     },
+    EndRoom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomCloseReason {
+    HostEnded,
+    HostTimeout,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerWsMessage {
-    RoomState { state: WatchPartyState },
-    Sync {
-        is_playing: bool,
-        position_sec: f64,
-        episode_number: u32,
-        provider: String,
-        title_id: String,
-        updated_at: DateTime<Utc>,
+    RoomState {
+        state: WatchPartyState,
     },
-    MemberJoined { member: WatchPartyMember },
-    MemberLeft { user_id: Uuid },
-    Error { message: String },
+    RoomClosed {
+        event_id: u64,
+        reason: RoomCloseReason,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
 }

@@ -13,6 +13,9 @@ export function playerOrigin(link: string): string | null {
 export function episodePath(link: string): string | null {
   try {
     if (!link || link.includes("\\") || !/^(?:https?:\/\/|\/)/i.test(link)) return null;
+    const raw = link.split(/[?#]/, 1)[0];
+    if (/[\u0000-\u0020]/.test(link) || /%(?:2f|5c|2e|25)/i.test(raw) ||
+        raw.split("/").some(part => part === "." || part === "..")) return null;
     const url = new URL(link, "https://relative.invalid");
     if (url.username || url.password || url.port || !/^\/(seria|serial|video)\/[^/]/.test(url.pathname)) return null;
     return url.pathname + url.search + url.hash;

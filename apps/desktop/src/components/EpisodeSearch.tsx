@@ -10,7 +10,7 @@ export function searchEpisodes(episodes: Episode[], query: string) {
   if (!text) return episodes;
   const number = text.match(/^(?:(?:серия|episode)\s*)?#?0*(\d+)$/);
   return episodes.filter(ep => number ? ep.number === Number(number[1]) :
-    normalize(ep.name ?? "").includes(text));
+    normalize([ep.label, ep.name].join(" ")).includes(text));
 }
 
 export function EpisodeSearch({ query, setQuery, en, empty, onEnter }: {

@@ -1,0 +1,8 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run build:public"
+  },
+  "bundle": {
+    "resources": ["resources/shaders/anime4k/*", "libmpv-2.dll"]
+  }
+}

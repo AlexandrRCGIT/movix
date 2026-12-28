@@ -1,4 +1,7 @@
+export type Rating = { source: string; score: number | string | null };
+
 export interface TitleSummary {
+  ratings?: Rating[] | null;
   shikimori_id?: string | null;
   kinopoisk_id?: string | null;
   kodik_id?: string;
@@ -20,6 +23,8 @@ export interface TitleSummary {
 }
 
 export interface TitleDetails {
+  release_id?: string;
+  metadata?: string[];
   banner_url?: string | null;
   summary: TitleSummary;
   description: string | null;
@@ -36,6 +41,11 @@ export interface SkipTimestamps {
 }
 
 export interface Episode {
+  resume_sec?: number;
+  season?: string;
+  label?: string;
+  catalog_server?: string;
+  source_episode_id?: string;
   id: string;
   number: number;
   name: string | null;
@@ -50,9 +60,9 @@ export interface Episode {
 export interface TorrentRelease {
   id: number;
   label: string;
-  magnet: string;
+  magnet?: string;
   size: number;
-  seeders: number;
+  seeders?: number;
   quality: string;
   codec: string;
   description: string | null;
@@ -151,4 +161,31 @@ export interface PlayerStateDto {
   eof_reached: boolean;
   cache_duration_sec: number;
   buffering: boolean;
+}
+
+export interface CatalogManifest {
+  dataset_id: string;
+  schema_version: number;
+  revision: number;
+  min_from: number;
+  published_at: string;
+  snapshot_bytes: number;
+  snapshot_sha256: string;
+}
+
+export interface CatalogHeader {
+  dataset_id: string;
+  schema_version: number;
+  from: number | null;
+  to: number;
+  count: number;
+}
+
+export type CatalogOperation =
+  | { op: "upsert"; title_id: string; title: { title_id: string; sources: unknown[] } }
+  | { op: "delete"; title_id: string };
+
+export interface ProviderConfig {
+  version: number;
+  origins: { kodik_player: string };
 }
