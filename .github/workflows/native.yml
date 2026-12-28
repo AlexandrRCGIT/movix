@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   windows:
-    runs-on: windows-2022
+    runs-on: windows-2025
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -39,9 +39,18 @@ jobs:
           if ((Get-FileHash $archive).Hash -ne "9F7CB0C52E4E1297AA5AB2E33FE59273B81646A8D93B9361042D8D4C875D3AF5") { throw "Invalid libmpv archive" }
           7z e $archive -oportable -y -r libmpv-2.dll
           if ((Get-FileHash portable/libmpv-2.dll).Hash -ne "0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A") { throw "Invalid libmpv DLL" }
-          $env:PATH = "$pwd\portable;$env:PATH"
-          cargo +stable test --locked -p movex-desktop-core native_play_pause_seek -- --ignored
+          if (-not (Test-Path "$env:SystemRoot/System32/mfplat.dll")) {
+            Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
+          }
+          # Exercise the same executable-relative DLL lookup as the portable app.
+          $tests = cargo +stable test --locked -p movex-desktop-core --lib --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.profile.test -and $_.executable }
+          if ($LASTEXITCODE -or !$tests.executable) { throw "Missing test executable" }
+          Copy-Item $tests.executable portable/playback-test.exe
+          & ./portable/playback-test.exe --exact player::surface::tests::native_play_pause_seek --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item portable/playback-test.exe
           Copy-Item target/debug/movex-native.exe portable/AnimeView.exe
       - uses: actions/upload-artifact@v4
         with:

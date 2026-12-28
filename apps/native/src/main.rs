@@ -67,6 +67,7 @@ enum Msg {
     Page(Page),
     Back,
     Resize(Size),
+    NavFrame,
     Key(keyboard::Event),
     Language,
     Search(String),
@@ -101,6 +102,12 @@ enum Msg {
     Resolve(usize, bool),
     Profile(bool, Result<Value, String>),
     Cache(bool),
+    Reveal,
+    DataInfo,
+    Saved(u64, Result<Value, String>),
+    CacheDetails,
+    CacheLimit(u64),
+    AccountBackground(u64, Option<Handle>),
     Cleared(Result<(), String>),
     Dismiss,
     File,
@@ -122,6 +129,7 @@ struct App {
     root: PathBuf,
     server: String,
     page: Page,
+    tab_motion: Option<(Page, std::time::Instant)>,
     en: bool,
     width: f32,
     queries: [String; 3],
@@ -146,6 +154,13 @@ struct App {
     username: String,
     password: String,
     register: bool,
+    reveal: bool,
+    data_info: bool,
+    saved: Value,
+    saved_revision: u64,
+    cache_details: bool,
+    background: Option<Handle>,
+    previous: Page,
     selected: Value,
     detail: Value,
     opening: u64,
@@ -176,7 +191,11 @@ impl App {
         let mut app = Self {
             cache: Arc::new(ImageCache::new(
                 root.join("native-art"),
-                DEFAULT_CACHE_LIMIT_BYTES,
+                std::fs::read_to_string(root.join("native-cache-limit"))
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n| matches!(n, 209715200 | 524288000 | 1073741824))
+                    .unwrap_or(DEFAULT_CACHE_LIMIT_BYTES),
                 reqwest::Client::new(),
             )),
             torrent: Arc::new(TorrentManager::new(root.join("native-torrents"))),
@@ -184,6 +203,7 @@ impl App {
             root,
             server,
             page: Page::Catalog,
+            tab_motion: None,
             width: initial_size().width,
             queries: Default::default(),
             offset: 0,
@@ -206,6 +226,13 @@ impl App {
             username: String::new(),
             password: String::new(),
             register: false,
+            reveal: false,
+            data_info: false,
+            saved: Value::Null,
+            saved_revision: 0,
+            cache_details: false,
+            background: None,
+            previous: Page::Catalog,
             selected: Value::Null,
             detail: Value::Null,
             opening: 0,
@@ -242,6 +269,9 @@ impl App {
             keyboard::listen().map(Msg::Key),
             iced::time::every(Duration::from_secs(1800)).map(|_| Msg::Sync("auto")),
         ];
+        if self.tab_motion.is_some() {
+            subs.push(window::frames().map(|_| Msg::NavFrame))
+        }
         if self.syncing {
             subs.push(iced::time::every(Duration::from_millis(450)).map(|_| Msg::Poll))
         }
@@ -260,7 +290,9 @@ impl App {
         }
     }
     fn query(&self) -> &str {
-        &self.queries[(self.page as usize).min(2)]
+        self.queries
+            .get(self.page as usize)
+            .unwrap_or(&self.queries[0])
     }
     fn record(&self, id: &str) -> &Value {
         list(&self.profile["records"])
@@ -319,13 +351,44 @@ impl App {
             self.update(Msg::Fetch(rev, 0))
         }
     }
+    fn resolve_saved(&mut self) -> Work {
+        self.saved_revision += 1;
+        let rev = self.saved_revision;
+        let ids = list(&self.profile["records"])
+            .iter()
+            .filter_map(|r| r["title_id"].as_str().map(String::from))
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            self.saved = Value::Null;
+            return Task::none();
+        }
+        Task::perform(
+            catalog::catalog_resolve(self.root.clone(), self.server.clone(), ids),
+            move |r| Msg::Saved(rev, r),
+        )
+    }
     fn artwork(&mut self) -> Work {
         let mut tasks = vec![];
         let urls = self
             .titles
             .iter()
             .map(|t| string(&t["poster_url"]))
-            .chain([string(&self.selected["poster_url"])])
+            .chain(
+                self.saved
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|m| m.values().take(80).map(|t| string(&t["poster_url"]))),
+            )
+            .chain([
+                string(&self.selected["poster_url"]),
+                string(&self.selected["backdrop"]),
+            ])
+            .chain(
+                self.tracks
+                    .get(self.track)
+                    .into_iter()
+                    .flat_map(|t| t.episodes.iter().take(36).map(|ep| ep.preview.as_str())),
+            )
             .chain(
                 list(&self.meta["featured"])
                     .iter()
@@ -407,21 +470,113 @@ impl App {
     fn update(&mut self, msg: Msg) -> Work {
         match msg {
             Msg::Key(k) => return self.key(k),
+            Msg::NavFrame => {
+                if self
+                    .tab_motion
+                    .is_some_and(|(_, time)| time.elapsed() >= Duration::from_millis(260))
+                {
+                    self.tab_motion = None
+                }
+            }
             Msg::Resize(size) => self.width = size.width,
             Msg::Language => {
                 self.en = !self.en;
                 let _ = std::fs::write(self.root.join("native-locale"), self.tr("ru", "en"));
             }
+            Msg::Page(Page::Account) if self.page != Page::Account => {
+                let id = self.opening;
+                self.previous = self.page;
+                self.page = Page::Account;
+                self.data_info = false;
+                self.reveal = false;
+                self.error = None;
+                return Task::batch([
+                    operation::focus("username"),
+                    window::oldest()
+                        .and_then(window::screenshot)
+                        .then(move |shot| {
+                            Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        let frame = image::RgbaImage::from_raw(
+                                            shot.size.width,
+                                            shot.size.height,
+                                            shot.rgba.to_vec(),
+                                        )?;
+                                        let small = image::imageops::resize(
+                                            &frame,
+                                            (frame.width() / 12).max(1),
+                                            (frame.height() / 12).max(1),
+                                            image::imageops::FilterType::Nearest,
+                                        );
+                                        let blurred = image::imageops::blur(&small, 1.8);
+                                        Some(Handle::from_rgba(
+                                            blurred.width(),
+                                            blurred.height(),
+                                            blurred.into_raw(),
+                                        ))
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                },
+                                move |h| Msg::AccountBackground(id, h),
+                            )
+                        }),
+                ]);
+            }
+            Msg::AccountBackground(id, h) if self.page == Page::Account && id == self.opening => {
+                self.background = h
+            }
+            Msg::Reveal => self.reveal = !self.reveal,
+            Msg::DataInfo => self.data_info = !self.data_info,
+            Msg::CacheDetails => self.cache_details = !self.cache_details,
+            Msg::CacheLimit(n) => {
+                if let Err(e) = std::fs::write(self.root.join("native-cache-limit"), n.to_string())
+                {
+                    self.error = Some(e.to_string());
+                    return Task::none();
+                }
+                self.cache = Arc::new(ImageCache::new(
+                    self.root.join("native-art"),
+                    n,
+                    reqwest::Client::new(),
+                ));
+                let cache = self.cache.clone();
+                return Task::perform(
+                    async move {
+                        let _ = tokio::task::spawn_blocking(move || cache.enforce_limit()).await;
+                        Ok(())
+                    },
+                    Msg::Cleared,
+                );
+            }
+            Msg::Page(Page::Account) => return Task::none(),
             Msg::Page(page) => {
+                self.background = None;
+                self.data_info = false;
+                self.reveal = false;
                 self.opening += 1;
                 self.selected = Value::Null;
                 self.detail = Value::Null;
                 self.files = None;
                 self.error = None;
                 self.torrent_loading = false;
+                self.tracks.clear();
+                self.tab_motion =
+                    (self.page != page && (page as usize) < 3 && (self.page as usize) < 3)
+                        .then(|| (self.page, std::time::Instant::now()));
                 self.page = page;
                 self.password.clear();
                 return operation::snap_to("main", iced::widget::scrollable::RelativeOffset::START);
+            }
+            Msg::Back if self.page == Page::Account && !self.video.open => {
+                self.page = self.previous;
+                self.password.clear();
+                self.background = None;
+                self.error = None;
+                self.data_info = false;
+                self.reveal = false;
             }
             Msg::Back if self.video.full => return self.control(Control::Fullscreen),
             Msg::Back if self.video.open => return self.control(Control::Stop),
@@ -455,7 +610,7 @@ impl App {
                         if self.status.revision.is_some()
                             && (changed || (done && self.meta.is_null()))
                         {
-                            return self.refresh(false);
+                            return Task::batch([self.resolve_saved(), self.refresh(false)]);
                         }
                     }
                     Err(e) => {
@@ -465,7 +620,10 @@ impl App {
                     }
                 }
             }
-            Msg::Search(q) if (self.page as usize) < 3 => {
+            Msg::Search(q) => {
+                if !self.selected.is_null() || self.page == Page::Settings {
+                    let _ = self.update(Msg::Page(Page::Catalog));
+                }
                 self.queries[self.page as usize] = q;
                 if self.page == Page::Catalog {
                     return self.refresh(true);
@@ -499,7 +657,20 @@ impl App {
             }
             Msg::Fetch(rev, offset) if rev == self.revision => {
                 self.loading = true;
-                let req = self.filters.request(&self.queries[0], offset);
+                let mut req = self.filters.request(&self.queries[0], offset);
+                if self.filters.choices[5] == 5 {
+                    let mut weights = std::collections::BTreeMap::new();
+                    for r in list(&self.profile["records"]) {
+                        for genre in list(&r["summary"]["genres"])
+                            .iter()
+                            .filter_map(Value::as_str)
+                        {
+                            *weights.entry(genre).or_insert(0u32) +=
+                                if r["favorite"] == true { 2 } else { 1 };
+                        }
+                    }
+                    req["weights"] = json!(weights);
+                }
                 return Task::perform(
                     catalog::catalog_page(self.root.clone(), self.server.clone(), req),
                     move |r| Msg::Results(rev, offset, r),
@@ -548,6 +719,12 @@ impl App {
             Msg::Open(t, resume) => {
                 self.opening += 1;
                 let id = self.opening;
+                self.images.retain(|url, _| {
+                    self.titles.iter().any(|t| t["poster_url"] == url.as_str())
+                        || list(&self.meta["featured"])
+                            .iter()
+                            .any(|t| t["backdrop"] == url.as_str())
+                });
                 self.selected = t;
                 self.detail = Value::Null;
                 self.find.clear();
@@ -569,7 +746,7 @@ impl App {
             }
             Msg::Detail(id, resume, result) if id == self.opening => match result {
                 Ok(v) if !v.is_null() => {
-                    self.tracks = tracks(&v);
+                    self.tracks = tracks(&v, &self.server);
                     self.detail = v;
                     let p = &self.record(string(&self.selected["id"]))["progress"];
                     if let Some((idx, ep)) = self.tracks.iter().enumerate().find_map(|(i, t)| {
@@ -591,12 +768,14 @@ impl App {
                             return self.control(Control::Play(ep));
                         }
                     }
+                    return self.artwork();
                 }
                 _ => self.error = Some("missing".into()),
             },
             Msg::Track(i) => {
                 self.track = i;
-                self.find.clear()
+                self.find.clear();
+                return self.artwork();
             }
             Msg::Find(q) => self.find = q,
             Msg::Bookmark(t) => {
@@ -621,6 +800,7 @@ impl App {
             Msg::User(s) => self.username = s,
             Msg::Password(s) => self.password = s,
             Msg::Register => {
+                self.reveal = false;
                 self.register = !self.register;
                 self.password.clear();
                 self.error = None
@@ -649,6 +829,10 @@ impl App {
                     use_local,
                 });
             }
+            Msg::Saved(rev, Ok(v)) if rev == self.saved_revision => {
+                self.saved = v;
+                return self.artwork();
+            }
             Msg::Profile(sync, r) => {
                 self.busy = false;
                 if self.closing && self.queue.is_empty() {
@@ -665,13 +849,15 @@ impl App {
                             self.error = None
                         }
                         self.profile = v;
+                        let art = self.resolve_saved();
                         if sync
                             && !self.profile["user"].is_null()
                             && self.profile["error"].is_null()
                             && self.queue.is_empty()
                         {
-                            return self.account(Action::Sync);
+                            return Task::batch([art, self.account(Action::Sync)]);
                         }
+                        return Task::batch([art, self.drain()]);
                     }
                     Err(e) => self.error = Some(e),
                 }

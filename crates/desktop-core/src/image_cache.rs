@@ -183,7 +183,7 @@ impl ImageCache {
         Ok(())
     }
 
-    fn enforce_limit(&self) {
+    pub fn enforce_limit(&self) {
         let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
         let mut total: u64 = 0;
 

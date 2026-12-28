@@ -4,7 +4,8 @@ use movex_desktop_core::player::{Phase, PlayerController, PlayerStateDto};
 #[derive(Clone)]
 pub enum Control {
     Tick,
-    Frame(u64, Result<Option<Handle>, String>),
+    Wake,
+    Frame(u64, Result<Option<Allocation>, String>),
     Play(usize),
     Sources(u64, Result<Streams, String>),
     File(PathBuf),
@@ -26,13 +27,14 @@ pub struct Video {
     order: u64,
     reading: bool,
     last_save: f64,
+    last_input: std::time::Instant,
     pub open: bool,
     pub full: bool,
     pub name: String,
     pub episode: Option<usize>,
     pub streams: Streams,
     pub quality: usize,
-    pub frame: Option<Handle>,
+    pub frame: Option<Allocation>,
     pub state: PlayerStateDto,
     pub failed: bool,
 }
@@ -44,6 +46,7 @@ impl Default for Video {
             order: 0,
             reading: false,
             last_save: 0.,
+            last_input: std::time::Instant::now(),
             open: false,
             full: false,
             name: String::new(),
@@ -82,6 +85,12 @@ impl Video {
             });
         self.failed = result.is_err();
     }
+    pub fn chrome(&self) -> bool {
+        !self.ready()
+            || self.state.paused
+            || self.state.buffering
+            || self.last_input.elapsed() < Duration::from_secs(3)
+    }
     pub fn ready(&self) -> bool {
         !self.failed && self.state.video_ready && self.state.duration_sec > 0.
     }
@@ -116,6 +125,12 @@ impl App {
     pub fn control(&mut self, c: Control) -> Work {
         use Control::*;
         let v = &mut self.video;
+        if !matches!(c, Tick | Frame(..)) {
+            v.last_input = std::time::Instant::now();
+        }
+        if matches!(c, Wake) {
+            return Task::none();
+        }
         v.order += 1;
         match c {
             File(path) => {
@@ -216,17 +231,29 @@ impl App {
                     let id = v.generation;
                     let w = ((self.width as u32 / 32) * 32).clamp(640, 1920);
                     let h = w * 9 / 16;
-                    tasks.push(Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                p.frame(w, h, false)
-                                    .map(|opt| opt.map(|px| Handle::from_rgba(w, h, px)))
-                            })
-                            .await
-                            .unwrap_or_else(|_| Err("frame".into()))
-                        },
-                        move |r| Msg::Video(Frame(id, r)),
-                    ))
+                    tasks.push(
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    p.frame(w, h, false)
+                                        .map(|opt| opt.map(|px| Handle::from_rgba(w, h, px)))
+                                })
+                                .await
+                                .unwrap_or_else(|_| Err("frame".into()))
+                            },
+                            |r| r,
+                        )
+                        // Keep the previous frame alive until the renderer has uploaded its successor.
+                        .then(move |frame| match frame {
+                            Ok(Some(handle)) => {
+                                iced::widget::image::allocate(handle).map(move |a| {
+                                    Msg::Video(Frame(id, a.map(Some).map_err(|_| "frame".into())))
+                                })
+                            }
+                            Ok(None) => Task::done(Msg::Video(Frame(id, Ok(None)))),
+                            Err(e) => Task::done(Msg::Video(Frame(id, Err(e)))),
+                        }),
+                    )
                 }
                 if v.episode.is_some()
                     && ((v.state.position_sec - v.last_save).abs() >= 10.

@@ -67,6 +67,8 @@ impl Filters {
 #[derive(Clone, Debug, Default)]
 pub struct Episode {
     pub label: String,
+    pub preview: String,
+    pub duration: f64,
     pub name: String,
     pub season: String,
     pub release: String,
@@ -120,7 +122,7 @@ pub struct Track {
     pub title: String,
     pub episodes: Vec<Episode>,
 }
-pub fn tracks(detail: &Value) -> Vec<Track> {
+pub fn tracks(detail: &Value, server: &str) -> Vec<Track> {
     let mut tracks = vec![];
     for src in list(&detail["sources"])
         .iter()
@@ -182,6 +184,18 @@ pub fn tracks(detail: &Value) -> Vec<Track> {
                 };
                 episodes.push(Episode {
                     label: number(&ep["label"]),
+                    preview: ep["preview"]
+                        .as_str()
+                        .or_else(|| ep["screenshots"][0].as_str())
+                        .filter(|id| {
+                            !id.is_empty()
+                                && id
+                                    .bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                        })
+                        .map(|id| format!("{server}/api/v1/media/{id}/480"))
+                        .unwrap_or_default(),
+                    duration: ep["duration"].as_f64().unwrap_or_default(),
                     name: string(&ep["title"]).into(),
                     season: number(&season["label"]),
                     release: release.clone(),
@@ -283,7 +297,7 @@ mod tests {
                 {"label":"8","available":false},{"label":"9","available":true,"player":{"origin_key":"other","path":"/seria/9"}}]}]},
             {"provider":"kodik","material_id":"f","available":true,"player":{"origin_key":"kodik_player","path":"/video/film"}}
         ]});
-        let options = tracks(&card);
+        let options = tracks(&card, "https://localhost");
         assert_eq!(options.len(), 2);
         assert_eq!(options[0].episodes.len(), 1);
         assert_eq!(options[0].episodes[0].label, "7");
