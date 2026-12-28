@@ -230,9 +230,16 @@ impl AnimeProvider for AniLibriaProvider {
             .as_ref()
             .and_then(|s| s.id)
             .map(|id| id.to_string());
+        let banner_url = r
+            .background_covers
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|p| Self::resolve_asset(p.src.or(p.preview)));
         let eps = r.episodes.take();
         let summary = Self::map_summary(r);
         let details = TitleDetails {
+            banner_url,
             summary,
             description,
             age_rating,
@@ -351,6 +358,7 @@ struct ApiRelease {
     #[serde(rename = "type")]
     release_type: Option<ApiValueDesc>,
     poster: Option<ApiPoster>,
+    background_covers: Option<Vec<ApiPoster>>,
     is_ongoing: Option<bool>,
     age_rating: Option<ApiAgeRating>,
     shikimori: Option<ApiShikimori>,

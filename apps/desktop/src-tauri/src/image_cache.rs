@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Client;
 use serde::Serialize;
@@ -19,6 +20,8 @@ pub struct ImageCache {
     dir: PathBuf,
     limit_bytes: u64,
     client: Client,
+    cleaning: AtomicBool,
+    downloads: tokio::sync::Semaphore,
 }
 
 impl ImageCache {
@@ -28,6 +31,8 @@ impl ImageCache {
             dir,
             limit_bytes,
             client,
+            cleaning: AtomicBool::new(false),
+            downloads: tokio::sync::Semaphore::new(8),
         }
     }
 
@@ -44,30 +49,15 @@ impl ImageCache {
         format!("{h1:016x}{h2:016x}")
     }
 
-    fn ext_from_url_or_type(url: &str, content_type: Option<&str>) -> &'static str {
-        if let Some(ct) = content_type {
-            if ct.contains("webp") {
-                return "webp";
-            }
-            if ct.contains("png") {
-                return "png";
-            }
-            if ct.contains("gif") {
-                return "gif";
-            }
-            if ct.contains("jpeg") || ct.contains("jpg") {
-                return "jpg";
-            }
-        }
-        let clean = url.split('?').next().unwrap_or(url).to_lowercase();
-        if clean.ends_with(".webp") {
-            "webp"
-        } else if clean.ends_with(".png") {
-            "png"
-        } else if clean.ends_with(".gif") {
-            "gif"
-        } else {
-            "jpg"
+    // The CDN sometimes returns a queue acknowledgement with a successful HTTP status.
+    fn image_ext(bytes: &[u8]) -> Option<&'static str> {
+        match bytes {
+            [0xff, 0xd8, 0xff, ..] => Some("jpg"),
+            b if b.starts_with(b"\x89PNG\r\n\x1a\n") => Some("png"),
+            b if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") => Some("gif"),
+            b if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") => Some("webp"),
+            b if b.get(4..12) == Some(b"ftypavif") => Some("avif"),
+            _ => None,
         }
     }
 
@@ -75,33 +65,42 @@ impl ImageCache {
         match ext {
             "webp" => "image/webp",
             "png" => "image/png",
+            "avif" => "image/avif",
             "gif" => "image/gif",
             _ => "image/jpeg",
         }
     }
 
-    fn find_cached(&self, key: &str) -> Option<(PathBuf, &'static str)> {
-        for ext in ["webp", "jpg", "png", "gif"] {
+    fn find_cached(&self, key: &str) -> Option<PathBuf> {
+        for ext in ["webp", "jpg", "png", "gif", "avif"] {
             let path = self.dir.join(format!("{key}.{ext}"));
             if path.is_file() {
-                return Some((path, Self::mime_from_ext(ext)));
+                return Some(path);
             }
         }
         None
     }
 
-    pub async fn get_or_fetch(self: &Arc<Self>, url: &str) -> Result<(Vec<u8>, &'static str), String> {
+    pub async fn get_or_fetch(
+        self: &Arc<Self>,
+        url: &str,
+    ) -> Result<(Vec<u8>, &'static str), String> {
         let key = Self::key_for_url(url);
 
-        if let Some((path, mime)) = self.find_cached(&key) {
+        if let Some(path) = self.find_cached(&key) {
             if let Ok(bytes) = fs::read(&path) {
-                return Ok((bytes, mime));
+                if let Some(ext) = Self::image_ext(&bytes) {
+                    return Ok((bytes, Self::mime_from_ext(ext)));
+                }
+                let _ = fs::remove_file(path);
             }
         }
 
+        let _slot = self.downloads.acquire().await.map_err(|e| e.to_string())?;
         let resp = self
             .client
             .get(url)
+            .timeout(Duration::from_secs(10))
             .send()
             .await
             .map_err(|e| format!("Failed to fetch image: {e}"))?;
@@ -110,40 +109,36 @@ impl ImageCache {
             return Err(format!("Image HTTP {}", resp.status()));
         }
 
-        let content_type = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
-        let ext = Self::ext_from_url_or_type(url, content_type.as_deref());
-        let mime = Self::mime_from_ext(ext);
-
         let bytes = resp
             .bytes()
             .await
             .map_err(|e| format!("Failed to read image bytes: {e}"))?
             .to_vec();
 
-        if !bytes.is_empty() {
-            let _ = fs::create_dir_all(&self.dir);
-            let target = self.dir.join(format!("{key}.{ext}"));
-            let tmp = self.dir.join(format!(
-                "{key}.{ext}.{}.tmp",
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            ));
-            if fs::write(&tmp, &bytes).is_ok() {
-                let _ = fs::rename(&tmp, &target);
-                let cache_clone = Arc::clone(self);
-                tokio::task::spawn_blocking(move || {
-                    cache_clone.enforce_limit();
+        let ext = Self::image_ext(&bytes).ok_or("Invalid image response")?;
+
+        let _ = fs::create_dir_all(&self.dir);
+        let target = self.dir.join(format!("{key}.{ext}"));
+        let tmp = self.dir.join(format!(
+            "{key}.{ext}.{}.tmp",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        if fs::write(&tmp, &bytes).is_ok() {
+            if fs::rename(&tmp, &target).is_err() {
+                let _ = fs::remove_file(tmp);
+            } else if !self.cleaning.swap(true, Ordering::Relaxed) {
+                let cache = Arc::clone(self);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(750)).await;
+                    cache.cleaning.store(false, Ordering::Relaxed);
+                    tokio::task::spawn_blocking(move || cache.enforce_limit());
                 });
             }
         }
-
-        Ok((bytes, mime))
+        Ok((bytes, Self::mime_from_ext(ext)))
     }
 
     pub fn stats(&self) -> ImageCacheStats {
@@ -259,3 +254,18 @@ fn hex_val(b: u8) -> Option<u8> {
 
 #[allow(dead_code)]
 fn _check_path(_p: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_queue_responses_instead_of_caching_as_webp() {
+        assert_eq!(
+            ImageCache::image_ext(b"{ 'data': 'queue accepted, OK' }"),
+            None
+        );
+        assert_eq!(ImageCache::image_ext(b"RIFF1234WEBPVP8 "), Some("webp"));
+        assert_eq!(ImageCache::image_ext(b""), None);
+    }
+}

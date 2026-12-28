@@ -1,0 +1,66 @@
+.menu-select { display:inline-flex; min-width:0; max-width:100%; }
+.menu-select .menu-trigger {
+  display:flex; align-items:center; gap:9px; height:35px; min-width:0; max-width:300px;
+  padding:0 13px; font-size:13px; font-weight:550; color:#f6f6f8; background:#252529;
+  border-radius:12px; cursor:pointer; transition:background-color .18s, box-shadow .18s, transform .18s;
+}
+.player .menu-trigger { height:29px; font-size:12px; padding:0 11px; border-radius:20px; background:#26262be8; max-width:185px; }
+.menu-trigger span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.menu-trigger svg, .menu-pop svg { flex:none; }
+.menu-trigger svg:last-child { transition:transform .2s; color:#d5d5da; }
+.menu-trigger[aria-expanded=true] svg:last-child { transform:rotate(180deg); }
+.menu-select .menu-trigger:is(:hover,[aria-expanded=true]) { background:#39393f; }
+.menu-select .menu-trigger:focus-visible { outline:none; box-shadow:inset 0 0 0 1.5px #ffffff90; }
+.menu-pop {
+  /* display stays flex during the exit animation, after :popover-open stops matching. */
+  flex-direction:column;
+  position:fixed; margin:0; padding:7px; color:#f6f6f8; text-shadow:none;
+  background:#1b1b20fa; border:1px solid #ffffff1a; border-radius:17px;
+  box-shadow:0 14px 44px #0007,0 2px 6px #0003; overflow:hidden;
+  opacity:0; transform:translateY(-5px) scale(.98); transform-origin:top right;
+}
+.menu-pop[data-up=true] { transform:translateY(5px) scale(.98); transform-origin:bottom right; }
+.menu-pop:popover-open { display:flex; opacity:1; transform:none; }
+.menu-label, .menu-options p { color:#b6b6bf; padding:6px 10px 8px; font-size:12px; font-weight:500; }
+.menu-options { width:100%; min-height:0; max-height:min(42vh,330px); overflow:auto; overscroll-behavior:contain; }
+/* Leave room around the voice list rail without shrinking its drag target. */
+.menu-search + .menu-options::-webkit-scrollbar {
+  width:18px;
+  background:#1b1b20;
+}
+.menu-search + .menu-options::-webkit-scrollbar-track,
+.menu-search + .menu-options::-webkit-scrollbar-thumb {
+  border-inline:7px solid transparent;
+  background-clip:padding-box;
+  border-radius:9px / 2px;
+}
+.menu-search + .menu-options::-webkit-scrollbar-track { background-color:#27272d; }
+.menu-search + .menu-options::-webkit-scrollbar-thumb { background-color:#505058; }
+.menu-search + .menu-options::-webkit-scrollbar-thumb:hover { background-color:#707079; }
+.menu-search + .menu-options::-webkit-scrollbar-thumb:active { background-color:#898992; }
+.menu-pop .menu-options button {
+  display:flex; align-items:center; justify-content:space-between; gap:14px; cursor:pointer;
+  width:100%; min-height:34px; padding:7px 10px; text-align:left; font-size:13px; font-weight:500;
+  color:#d9d9df; border-radius:10px; transition:background-color .14s, color .14s;
+}
+.menu-options button span { overflow-wrap:anywhere; }
+.menu-options button[aria-checked=true] { color:white; background:#ffffff15; }
+.menu-pop .menu-options button:hover:enabled { color:white; background:#ffffff20; }
+.menu-pop .menu-options button:focus-visible { outline:none; box-shadow:inset 0 0 0 1px #ffffff70; }
+.menu-pop .menu-options button:disabled { opacity:.45; cursor:default; }
+.menu-search, .episode-search {
+  display:flex; align-items:center; gap:8px; padding:0 11px; height:35px; flex:none;
+  color:#bdbdc6; background:#ffffff0e; border-radius:11px; transition:background-color .18s, box-shadow .18s;
+}
+.menu-search { margin-bottom:6px; }
+.menu-search input, .episode-search input, .movex main :is(.menu-search,.episode-search) input[type=search] {
+  outline:none; width:100%; min-width:0; font-size:13px; font-weight:400; color:white; background:transparent;
+}
+.menu-search:focus-within, .episode-search:focus-within { background:#ffffff14; box-shadow:inset 0 0 0 1px #ffffff45; }
+@media(prefers-reduced-motion:no-preference) {
+  .menu-pop { transition:opacity .16s, transform .2s cubic-bezier(.2,.8,.2,1), display .2s allow-discrete, overlay .2s allow-discrete; }
+  @starting-style {
+    .menu-pop:popover-open { opacity:0; transform:translateY(-6px) scale(.98); }
+    .menu-pop[data-up=true]:popover-open { transform:translateY(6px) scale(.98); }
+  }
+}

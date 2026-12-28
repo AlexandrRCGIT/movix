@@ -7,11 +7,13 @@ const IS_WINDOWS =
  */
 export function cachedImageUrl(url: string | null | undefined): string | null {
   if (!url) return null;
+  if (url.startsWith("//")) url = "https:" + url;
+  if (!("__TAURI_INTERNALS__" in window)) return url;
   if (!url.startsWith("http://") && !url.startsWith("https://")) {
     return url;
   }
   const encoded = encodeURIComponent(url);
   return IS_WINDOWS
-    ? `http://imgcache.localhost/?url=${encoded}`
-    : `imgcache://localhost/?url=${encoded}`;
+    ? `http://imgcache.localhost/v2?url=${encoded}`
+    : `imgcache://localhost/v2?url=${encoded}`;
 }

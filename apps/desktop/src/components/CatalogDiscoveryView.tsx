@@ -1,12 +1,15 @@
-import { useLayoutEffect, useMemo, useState } from "react";
-import { Bookmark, Check, ChevronLeft, ChevronRight, Film, LayoutGrid, List, SlidersHorizontal, X } from "lucide-react";
-import { cachedImageUrl } from "../imageCache";
+import { transitionView, useSelectionTrack } from "./motion";
+import { MenuSelect } from "./MenuSelect";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Bookmark, Check, ChevronLeft, ChevronRight, LayoutGrid, List, SlidersHorizontal, X } from "lucide-react";
+import { Artwork } from "./Artwork";
 import type { TitleSummary } from "../types";
 import type { Locale } from "../i18n";
 import "./Discovery.css";
 
 type Props = {
   titles: TitleSummary[];
+  catalog: TitleSummary[];
   scope: "catalog" | "favorites" | "watched";
   locale: Locale;
   query: string;
@@ -36,7 +39,7 @@ function matches(t: TitleSummary, f: Filters) {
     f.genres.every(g => t.genres.includes(g));
 }
 
-export function CatalogDiscoveryView({titles, scope, query, busy, total, error, retry, resetSearch, open,
+export function CatalogDiscoveryView({titles, catalog, scope, query, busy, total, error, retry, resetSearch, open,
   favorites, bookmark, locale, preferences}: Props) {
   const en = locale === "en";
   const l = (ru: string, english: string) => en ? english : ru;
@@ -47,10 +50,29 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
   });
   const [list, setList] = useState(() => localStorage.getItem("movex_layout") === "list");
   const [expanded, setExpanded] = useState(false);
+  const track = useSelectionTrack(String(list), locale);
+  const [closing, setClosing] = useState(false);
+  const filterButton = useRef<HTMLButtonElement>(null);
+  function toggleFilters() {
+    setClosing(expanded && !matchMedia("(prefers-reduced-motion: reduce)").matches);
+    setExpanded(!expanded);
+    if (expanded) {
+      filterButton.current?.focus({ preventScroll: true });
+      filterButton.current?.scrollIntoView({ block: "nearest" });
+    }
+  }
+  useEffect(() => {
+    if (!closing) return;
+    const timer = window.setTimeout(() => setClosing(false), 300);
+    return () => window.clearTimeout(timer);
+  }, [closing]);
   const [slide, setSlide] = useState(0);
   const [limit, setLimit] = useState(() => Number(sessionStorage.getItem(key + "-limit")) || 36);
+  const mounted = useRef(false);
   useLayoutEffect(() => {
-    window.scrollTo(0, Number(sessionStorage.getItem(key + "-scroll")) || 0);
+    const top = Number(sessionStorage.getItem(key + "-scroll")) || 0;
+    window.scrollTo({ top, behavior: mounted.current ? "auto" : "instant" });
+    mounted.current = true;
     sessionStorage.setItem(key + "-scroll", "0");
   }, [key, query]);
   function showTitle(id: string) {
@@ -93,7 +115,7 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
     }
     return data;
   }, [titles, filters, preferences, favorites]);
-  const source = [l("Все источники","All sources"), "AniLibria", "Kodik", l("Оба","Both")];
+  const source = [l("Уникальные тайтлы","Unique titles"), "AniLibria", "Kodik", l("В обоих источниках","On both services")];
   const status = en ? ["All", "Airing", "Completed"] : ["Все", "Выходят", "Завершены"];
   const era = en ? ["All years", "From 2020", "2010–2019", "Before 2010"] : ["Любой год", "С 2020", "2010–2019", "До 2010"];
   const length = en ? ["Any length", "Films", "2–13 episodes", "14–26 episodes", "27+ episodes"] :
@@ -101,22 +123,35 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
   const flip = (g: string) => change({genres: filters.genres.includes(g) ?
     filters.genres.filter(v => v !== g) : [...filters.genres, g]});
   const active = Number(!!filters.source) + filters.genres.length + Number(!!filters.era) + Number(!!filters.length) + Number(!!filters.status);
-  const featured = titles.filter(t => t.backdrop && t.synopsis).slice(0, 5);
-  const hero = scope === "catalog" && !query && featured.length > 0 && featured[slide % featured.length];
+  const featured = useMemo(() => catalog.filter(t => t.backdrop && t.synopsis).slice(0, 5), [catalog]);
+  const hero = scope === "catalog" && featured.length > 0 && featured[slide % featured.length];
   const heading = scope === "favorites" ? l("Избранное","Favorites") : scope === "watched" ?
     l("История просмотра","Watch history") : query ? l("Поиск","Search") : l("Каталог","Catalog");
   const save = (item: TitleSummary) => {
     const saved = favorites.has(item.id);
     const label = saved ? l("Убрать из избранного","Remove from favorites") : l("В избранное","Save to favorites");
     return <button className="save" aria-label={label + " · " + item.title_ru}
-      title={label} aria-pressed={saved} onClick={() => bookmark(item)}>
+      title={label} aria-pressed={saved} onClick={() => scope === "favorites" ? transitionView(() => bookmark(item)) : bookmark(item)}>
       <Bookmark size={17} fill={saved ? "currentColor" : "none"} />
     </button>;
   };
+  const showAdvanced = expanded || closing;
+  const counts = useMemo(() => {
+    const countField = (field: "era" | "length" | "source" | "status", size: number) =>
+      Array.from({ length: size }, (_, index) => {
+        const candidate = { ...filters, [field]: index };
+        return titles.reduce((sum, title) => sum + Number(matches(title, candidate)), 0);
+      });
+    return {
+      status: countField("status", status.length),
+      source: showAdvanced ? countField("source", source.length) : [],
+      era: showAdvanced ? countField("era", era.length) : [],
+      length: showAdvanced ? countField("length", length.length) : [],
+    };
+  }, [titles, filters, showAdvanced, status.length, source.length, era.length, length.length]);
   const choices = (field: "era" | "length" | "source" | "status", options: string[]) =>
     options.map((label, index) => {
-      const candidate = {...filters, [field]: index};
-      const n = titles.reduce((count, t) => count + Number(matches(t, candidate)), 0);
+      const n = counts[field][index];
       return <button key={label} aria-pressed={filters[field] === index}
         onClick={() => change({[field]: index})}>{label} <small>{n}</small></button>;
     });
@@ -125,9 +160,10 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
     t.episodes_count ? t.episodes_count + l(" сер.", " ep.") : t.season;
 
   return <div className="discovery">
-    {hero && <div className="feature-slot" inert={expanded || !!active}><section className="feature">
-      <img key={hero.id} alt="" src={cachedImageUrl(hero.backdrop) ?? undefined} />
-      <div className="feature-copy">
+    {hero && <div className="feature-slot" inert={expanded || !!active || !!query}><section className="feature">
+      {featured.map(item => <Artwork key={item.id} data-current={item === hero}
+        src={item.backdrop} fallback={item.poster_url} fetchPriority={item === hero ? "high" : "low"} />)}
+      <div className="feature-copy" key={hero.id}>
         <p>{l("Недавно обновлено","Recently updated")} <span>·</span> {info(hero)}</p>
         <h1>{hero.title_ru}</h1>
         <div className="line-clamp-2">{hero.synopsis}</div>
@@ -144,18 +180,21 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
       </div>}
     </section></div>}
     <div className="discover-head">
-      <h2>{heading} <span aria-live="polite">{result.length}{busy ? "…" : ""}{busy && !active && total > result.length ? " / " + total : ""}</span></h2>
-      <button className="filter-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      <h2>{heading} <span key={result.length} aria-live="polite">{result.length}{busy ? "…" : ""}{busy && !active && total > result.length ? " / " + total : ""}</span></h2>
+      <button ref={filterButton} className="filter-btn" aria-expanded={expanded} onClick={toggleFilters}>
         <SlidersHorizontal size={15}/>{l("Фильтры","Filters")} {active || ""}</button>
-      <select aria-label={l("Сортировка","Sort")} value={filters.sort} onChange={e => change({sort: +e.target.value})}>
-        {[scope === "catalog" && !query ? l("По обновлению","Latest") : l("По умолчанию","Default"),
-          l("Сначала новые","Newest"),l("Сначала старые","Oldest"),l("По названию","Title"),l("Больше серий","Most episodes")]
-          .map((s,i) => <option value={i} key={s}>{s}</option>)}
-        <option value={5} disabled={!preferences.length}>{l("По моим вкусам","For you")}</option>
-      </select>
-      <div className="layouts">
+      <MenuSelect label={l("Сортировка","Sort")} value={String(filters.sort)}
+        onChange={id => transitionView(() => change({sort: Number(id)}))}
+        options={[scope === "catalog" && !query ? l("По обновлению","Latest") : l("По умолчанию","Default"),
+          l("Сначала новые","Newest"), l("Сначала старые","Oldest"), l("По названию","Title"),
+          l("Больше серий","Most episodes"), l("По моим вкусам","For you")]
+          .map((label,i) => ({ id: String(i), label, disabled: i === 5 && !preferences.length }))} />
+      <div ref={track} className="selection-track layouts">
         {[LayoutGrid,List].map((Icon,i) => <button key={i} aria-label={i ? l("Список","List") : l("Сетка","Grid")}
-          aria-pressed={Number(list) === i} onClick={() => {setList(!!i); localStorage.setItem("movex_layout", i ? "list" : "grid");}}>
+          aria-pressed={Number(list) === i} onClick={() => {
+            if (list !== !!i) transitionView(() => setList(!!i));
+            localStorage.setItem("movex_layout", i ? "list" : "grid");
+          }}>
           <Icon size={16}/></button>)}
       </div>
     </div>
@@ -171,16 +210,17 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
       {!!active && <button className="clear" onClick={() => change(defaults)}>{l("Сбросить","Reset")}</button>}
     </div>
     {filters.sort === 5 && <p className="text-sm text-white/60 mt-3">{l("Сначала похожие по жанрам на избранное и историю просмотра","Based on genres in your favorites and watch history")}</p>}
-    {expanded && <section className="filter-sheet">
-      <div className="facets">{choices("source",source)}</div>
-      <div className="facets">{choices("era",era)}</div>
-      <div className="facets">{choices("length",length)}</div>
-      <h3>{l("Жанры","Genres")} <small>{l("Совпадение по всем выбранным","Match all selected")}</small></h3>
-      <div className="facets genre-grid">{genres.map(([g,n]) => <button key={g} aria-pressed={filters.genres.includes(g)}
-        disabled={!n && !filters.genres.includes(g)} onClick={() => flip(g)}>
-        <Check size={13} aria-hidden="true"/>{g} <small>{n}</small></button>)}</div>
-      <button className="more mt-4" onClick={() => setExpanded(false)}>{l("Показать","Show")} · {result.length}</button>
-    </section>}
+    <div className="filter-slot" inert={!expanded}><div>
+      {showAdvanced && <section className="filter-sheet">
+        <div className="facets">{choices("source",source)}</div>
+        <p className="source-note">{l("Если тайтл есть на обеих площадках, он входит в оба счётчика. В каталоге он учитывается один раз.", "Each title counts once in the total. Shared titles count toward both services.")}</p>
+        <div className="facets">{choices("era",era)}</div>
+        <div className="facets">{choices("length",length)}</div>
+        <h3>{l("Жанры","Genres")} <small>{l("Совпадение по всем выбранным","Match all selected")}</small></h3>
+        <GenreSearch genres={genres} selected={filters.genres} flip={flip} en={en} />
+        <button className="more mt-4" onClick={toggleFilters}>{l("Показать","Show")} · {result.length}</button>
+      </section>}
+    </div></div>
     {error && <div role="alert" className="catalog-note">{error} <button onClick={retry}>{l("Повторить","Retry")}</button></div>}
     {!result.length && !error && <div className="catalog-note">{busy ? l("Загружаем каталог…","Loading…") :
       active || query ? l("По этим условиям ничего нет","No matches") : scope === "favorites" ?
@@ -191,8 +231,7 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
       {result.slice(0,limit).map(t => <article key={t.id}>
         <button className="title-link" onClick={() => showTitle(t.id)}>
           <div className="art">
-            {t.poster_url ? <img loading="lazy" decoding="async" alt="" src={cachedImageUrl(t.poster_url) ?? undefined}
-              onError={e => { e.currentTarget.hidden = true; }} /> : <Film/>}
+            <Artwork loading="lazy" src={t.poster_url} fallback={t.backdrop} />
             {amount(t) && <span>{amount(t)}</span>}
           </div>
           <div className="caption">
@@ -207,4 +246,32 @@ export function CatalogDiscoveryView({titles, scope, query, busy, total, error, 
     {result.length > limit && <button className="more mx-auto mt-8" onClick={() => setLimit(limit + 36)}>
       {l("Показать ещё","Show more")} · {result.length - limit}</button>}
   </div>;
+}
+
+function normalizeGenre(value: string) {
+  return value.trim().toLowerCase().replaceAll("ё", "е");
+}
+
+function GenreSearch({ genres, selected, flip, en }: {
+  genres: (readonly [string, number])[];
+  selected: string[];
+  flip: (genre: string) => void;
+  en: boolean;
+}) {
+  const [genreQuery, setGenreQuery] = useState("");
+  const needle = normalizeGenre(genreQuery);
+  const visibleGenres = genres.filter(([g]) => normalizeGenre(g).includes(needle));
+  const placeholder = en ? "Search genres" : "Найти жанр";
+  return <>
+    <input className="genre-search" type="search" value={genreQuery}
+      aria-label={placeholder} placeholder={placeholder}
+      onChange={e => setGenreQuery(e.target.value)} />
+    {!visibleGenres.length && <p className="source-note" role="status">{en ? "No genres found" : "Жанры не найдены"}</p>}
+    <div className="facets genre-grid" key={needle}>
+      {visibleGenres.map(([g, n]) => <button key={g} aria-pressed={selected.includes(g)}
+        disabled={!n && !selected.includes(g)} onClick={() => flip(g)}>
+        <Check size={13} aria-hidden="true"/>{g} <small>{n}</small>
+      </button>)}
+    </div>
+  </>;
 }

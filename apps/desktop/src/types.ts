@@ -20,6 +20,7 @@ export interface TitleSummary {
 }
 
 export interface TitleDetails {
+  banner_url?: string | null;
   summary: TitleSummary;
   description: string | null;
   age_rating: string | null;

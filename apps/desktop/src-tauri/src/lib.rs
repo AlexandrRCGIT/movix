@@ -711,7 +711,7 @@ pub fn run() {
                         let resp = Response::builder()
                             .status(200)
                             .header("Content-Type", mime)
-                            .header("Cache-Control", "public, max-age=31536000, immutable")
+                            .header("Cache-Control", "public, max-age=86400")
                             .body(bytes)
                             .unwrap();
                         responder.respond(resp);
@@ -719,6 +719,7 @@ pub fn run() {
                     Err(err) => {
                         let resp = Response::builder()
                             .status(502)
+                            .header("Cache-Control", "no-store")
                             .body(err.into_bytes())
                             .unwrap();
                         responder.respond(resp);

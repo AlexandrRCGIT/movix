@@ -27,6 +27,7 @@ pub struct TitleSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TitleDetails {
+    pub banner_url: Option<String>,
     pub summary: TitleSummary,
     pub description: Option<String>,
     pub age_rating: Option<String>,
