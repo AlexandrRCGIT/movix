@@ -6,6 +6,12 @@ use iced::{
     Shadow, Vector,
 };
 
+pub(super) const PLAYER_FACE: Font = Font::with_name(if cfg!(target_os = "macos") {
+    "System Font"
+} else {
+    "Segoe UI"
+});
+
 impl App {
     pub(super) fn player_settings(&self) -> Ui<'static> {
         let prefs = self.video.prefs;
@@ -52,14 +58,9 @@ impl App {
                 });
             toggles = toggles.push(
                 crate::focus::button(
-                    row![
-                        text(label)
-                            .size(if self.video.open { 13 } else { 14 })
-                            .width(Fill),
-                        track
-                    ]
-                    .align_y(Center)
-                    .spacing(10),
+                    row![text(label).font(PLAYER_FACE).size(14).width(Fill), track]
+                        .align_y(Center)
+                        .spacing(10),
                 )
                 .padding([3, 5])
                 .width(Fill)

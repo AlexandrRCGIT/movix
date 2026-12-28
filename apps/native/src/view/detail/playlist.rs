@@ -1,5 +1,6 @@
 use super::player::{meter, time};
 use super::*;
+use crate::view::playback::PLAYER_FACE;
 use iced::{
     advanced::{layout, mouse, renderer, widget::Tree, Clipboard, Layout, Shell, Widget},
     widget::{column, tooltip},
@@ -36,56 +37,66 @@ impl App {
             format!("{} / {}", matches.len(), episodes.len())
         };
         let heading = row![
-            bold(self.tr("Серии", "Episodes"), 18),
-            text(count).size(14).color(Color::WHITE.scale_alpha(0.55))
+            text(self.tr("Серии", "Episodes")).size(18).font(Font {
+                weight: font::Weight::Semibold,
+                ..PLAYER_FACE
+            }),
+            text(count)
+                .font(PLAYER_FACE)
+                .size(14)
+                .color(Color::WHITE.scale_alpha(0.55))
         ]
         .spacing(8)
         .align_y(Center);
-        let mut search = row![
+        let input = text_input(
+            self.tr("Номер или название серии", "Episode number or title"),
+            query,
+        )
+        .id("search")
+        .font(PLAYER_FACE)
+        .size(14)
+        .line_height(iced::Pixels(20.))
+        .padding(
+            Padding::from(10)
+                .left(40)
+                .right(if query.is_empty() { 14 } else { 40 }),
+        )
+        .width(Fill)
+        .on_input(|s| Msg::Video(Query(s)))
+        .on_submit_maybe(matches.first().map(|(i, _)| self.choose_episode(*i)))
+        .style(|theme, state| text_input::Style {
+            background: Color::WHITE.scale_alpha(0.075).into(),
+            border: iced::border::rounded(12).width(1).color(match state {
+                text_input::Status::Focused { .. } => CURRENT.scale_alpha(0.68),
+                text_input::Status::Hovered => Color::WHITE.scale_alpha(0.24),
+                _ => CLEAR,
+            }),
+            placeholder: color!(0xb5b6bf),
+            value: FG,
+            ..text_input::default(theme, state)
+        });
+        let mut icons = row![
             glyph(
                 "M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0m-2 6 6 6",
                 MUTED,
                 false
             ),
-            text_input(
-                self.tr("Номер или название серии", "Episode number or title"),
-                query
-            )
-            .id("search")
-            .padding([8, 2])
-            .size(13)
-            .width(Fill)
-            .on_input(|s| Msg::Video(Query(s)))
-            .on_submit_maybe(matches.first().map(|(i, _)| self.choose_episode(*i)))
-            .style(|theme, state| text_input::Style {
-                background: CLEAR.into(),
-                border: if matches!(state, text_input::Status::Focused { .. }) {
-                    iced::border::rounded(8)
-                        .width(1)
-                        .color(CURRENT.scale_alpha(0.6))
-                } else {
-                    iced::Border::default()
-                },
-                placeholder: MUTED,
-                value: FG,
-                ..text_input::default(theme, state)
-            })
+            space().width(Fill)
         ]
-        .align_y(Center)
-        .spacing(8);
+        .align_y(Center);
         if !query.is_empty() {
-            search = search.push(
+            icons = icons.push(
                 crate::focus::button(glyph("M6 6l12 12M6 18 18 6", MUTED, false))
-                    .padding(2)
+                    .padding(6)
                     .on_press(Msg::Video(Query(String::new())))
                     .style(|_, s| style(CLEAR, FG, s)),
             );
         }
-        let search = container(search)
-            .padding([2, 10])
-            .style(|_| panel(Color::WHITE.scale_alpha(0.075), 12.));
         let search = stack![
-            search,
+            input,
+            container(icons)
+                .center_y(Fill)
+                .padding(Padding::ZERO.left(14).right(6)),
             Element::new(SearchEscape {
                 clear: !query.is_empty()
             })
@@ -150,7 +161,11 @@ impl App {
         let number: Ui = if active {
             glyph(PLAY_ICON, CURRENT, true)
         } else {
-            text(format!("{:0>2}", ep.label)).size(12).color(ink).into()
+            text(format!("{:0>2}", ep.label))
+                .font(PLAYER_FACE)
+                .size(12)
+                .color(ink)
+                .into()
         };
         let title = if ep.name.is_empty() {
             format!("{} {}", self.tr("Серия", "Episode"), ep.label)
@@ -167,12 +182,14 @@ impl App {
                 } else {
                     font::Weight::Medium
                 },
-                ..FACE
+                ..PLAYER_FACE
             });
         let mut body = column![caption].width(Fill).spacing(3);
         if active {
             let pos = v.scrub.unwrap_or(v.state.position_sec);
-            let mut progress = row![text(time(pos)).size(11)].align_y(Center).spacing(8);
+            let mut progress = row![text(time(pos)).font(PLAYER_FACE).size(11)]
+                .align_y(Center)
+                .spacing(8);
             if duration > 0. {
                 progress = progress.push(meter(
                     pos / duration,
@@ -191,7 +208,7 @@ impl App {
         .spacing(12)
         .height(48);
         if duration > 0. {
-            line = line.push(text(time(duration)).size(12).color(ink));
+            line = line.push(text(time(duration)).font(PLAYER_FACE).size(12).color(ink));
         }
         let button = crate::focus::button(line)
             .width(Fill)
