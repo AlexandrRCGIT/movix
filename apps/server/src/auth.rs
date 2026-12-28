@@ -161,8 +161,7 @@ pub async fn login(
     .await?
     .ok_or_else(|| AppError::Unauthorized("Invalid username or password".into()))?;
 
-    let parsed_hash = PasswordHash::new(&row.2)
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let parsed_hash = PasswordHash::new(&row.2).map_err(|e| AppError::Internal(e.to_string()))?;
 
     Argon2::default()
         .verify_password(req.password.as_bytes(), &parsed_hash)
@@ -219,10 +218,7 @@ pub async fn refresh(
     }))
 }
 
-pub async fn me(
-    State(state): State<AppState>,
-    auth: AuthUser,
-) -> Result<Json<UserDto>, AppError> {
+pub async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Json<UserDto>, AppError> {
     let row = sqlx::query_as::<_, (Uuid, String, chrono::DateTime<Utc>)>(
         "SELECT id, username, created_at FROM users WHERE id = $1",
     )

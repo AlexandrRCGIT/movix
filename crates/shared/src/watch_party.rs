@@ -38,9 +38,15 @@ pub struct CreateRoomResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientWsMessage {
-    Play { position_sec: f64 },
-    Pause { position_sec: f64 },
-    Seek { position_sec: f64 },
+    Play {
+        position_sec: f64,
+    },
+    Pause {
+        position_sec: f64,
+    },
+    Seek {
+        position_sec: f64,
+    },
     ChangeEpisode {
         provider: String,
         title_id: String,
@@ -55,7 +61,9 @@ pub enum ClientWsMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerWsMessage {
-    RoomState { state: WatchPartyState },
+    RoomState {
+        state: WatchPartyState,
+    },
     Sync {
         is_playing: bool,
         position_sec: f64,
@@ -64,7 +72,13 @@ pub enum ServerWsMessage {
         title_id: String,
         updated_at: DateTime<Utc>,
     },
-    MemberJoined { member: WatchPartyMember },
-    MemberLeft { user_id: Uuid },
-    Error { message: String },
+    MemberJoined {
+        member: WatchPartyMember,
+    },
+    MemberLeft {
+        user_id: Uuid,
+    },
+    Error {
+        message: String,
+    },
 }

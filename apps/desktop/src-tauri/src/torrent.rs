@@ -112,9 +112,7 @@ impl TorrentManager {
         let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         let listener = TcpListener::bind_tcp(bind_addr, Default::default())
             .map_err(|e| format!("Failed to bind local stream server: {e}"))?;
-        let port = listener
-            .bind_addr()
-            .port();
+        let port = listener.bind_addr().port();
 
         let api = Api::new(Arc::clone(&session), None, None);
         let http_api = HttpApi::new(api, None);
@@ -217,7 +215,9 @@ impl TorrentManager {
             handle.wait_until_initialized(),
         )
         .await
-        .map_err(|_| "Таймаут загрузки метаданных торрента (45с). Попробуй другую раздачу.".to_string())?
+        .map_err(|_| {
+            "Таймаут загрузки метаданных торрента (45с). Попробуй другую раздачу.".to_string()
+        })?
         .map_err(|e| format!("Failed to fetch torrent metadata: {e}"))?;
 
         let torrent_name = handle
@@ -277,9 +277,11 @@ impl TorrentManager {
 
 fn is_video_file(name: &str) -> bool {
     let lower = name.to_lowercase();
-    [".mkv", ".mp4", ".avi", ".webm", ".mov", ".m4v", ".ts", ".wmv"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
+    [
+        ".mkv", ".mp4", ".avi", ".webm", ".mov", ".m4v", ".ts", ".wmv",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
 }
 
 fn dir_size(path: &PathBuf) -> (u64, usize) {

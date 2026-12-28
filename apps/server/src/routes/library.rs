@@ -38,12 +38,14 @@ pub async fn get_lists(
 
     let items = rows
         .into_iter()
-        .map(|(provider, anime_id, status, updated_at)| UserAnimeListItem {
-            provider,
-            anime_id,
-            status: parse_status(&status),
-            updated_at,
-        })
+        .map(
+            |(provider, anime_id, status, updated_at)| UserAnimeListItem {
+                provider,
+                anime_id,
+                status: parse_status(&status),
+                updated_at,
+            },
+        )
         .collect();
 
     Ok(Json(items))
@@ -115,7 +117,15 @@ pub async fn get_history(
     let items = rows
         .into_iter()
         .map(
-            |(provider, anime_id, episode_number, position_sec, duration_sec, is_watched, updated_at)| {
+            |(
+                provider,
+                anime_id,
+                episode_number,
+                position_sec,
+                duration_sec,
+                is_watched,
+                updated_at,
+            )| {
                 WatchHistoryItem {
                     provider,
                     anime_id,

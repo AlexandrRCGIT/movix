@@ -47,7 +47,11 @@ impl RoomHandle {
 
     pub async fn upsert_member(&self, member: WatchPartyMember) {
         let mut guard = self.state.write().await;
-        if let Some(existing) = guard.members.iter_mut().find(|m| m.user_id == member.user_id) {
+        if let Some(existing) = guard
+            .members
+            .iter_mut()
+            .find(|m| m.user_id == member.user_id)
+        {
             *existing = member;
         } else {
             guard.members.push(member);
