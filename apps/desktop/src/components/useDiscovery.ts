@@ -1,9 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { TitleSummary } from "../types";
-
-type Snapshot = { titles: TitleSummary[]; indexing: boolean; failed?: boolean };
-const cacheKey = "movex_discovery_v1";
 
 export function readLibrary(key: string): TitleSummary[] {
   try {
@@ -24,59 +21,175 @@ export function mergeTitles(...lists: TitleSummary[][]) {
   return [...unique.values()];
 }
 
-function normalize(s: string) {
-  return s.toLowerCase().replaceAll("ё", "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-}
+export type CatalogStatus = {
+  dataset_id: string | null;
+  revision: number | null;
+  checked_at: number | null;
+  applied_at: number | null;
+  size_bytes: number;
+  phase: "idle" | "checking" | "downloading" | "importing" | "error";
+  progress: number | null;
+  error: "network" | "not_ready" | "storage" | "invalid" | "upgrade" | null;
+};
 
-export function useDiscovery(query: string, serverUrl: string) {
-  const [all, setAll] = useState<TitleSummary[]>(() => readLibrary(cacheKey));
-  const [indexing, setIndexing] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [revision, setRevision] = useState(0);
+type SyncMode = "auto" | "refresh" | "restore";
+
+export function useDiscovery(serverUrl: string) {
+  const [state, setState] = useState<{
+    serverUrl: string;
+    status: CatalogStatus | null;
+    busy: boolean;
+  }>({ serverUrl, status: null, busy: true });
+  const sync = useRef<(mode: SyncMode) => void>(() => {});
 
   useEffect(() => {
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    let received = false;
-    async function refresh() {
-      try {
-        const snapshot: Snapshot = JSON.parse(await invoke<string>("unified_catalog", { serverUrl }));
-        if (disposed) return;
-        if (!Array.isArray(snapshot.titles)) throw new Error("Invalid catalog");
-        if (snapshot.titles.length) {
-          received = true;
-          setAll(snapshot.titles);
-        }
-        setIndexing(snapshot.indexing);
-        setFailed(!!snapshot.failed);
-        const delay = snapshot.failed ? 60000 : snapshot.indexing ? (received ? 22000 : 1500) : 6 * 3600000;
-        timer = setTimeout(refresh, delay);
-      } catch {
-        if (disposed) return;
-        setFailed(true);
-        setIndexing(false);
-        timer = setTimeout(refresh, 60000);
-        // Keep the latest releases available with a legacy or offline backend.
-        if (!received) {
-          received = true;
-          try {
-            const page = await invoke<Snapshot>("discovery_page", { page: 0 });
-            if (!disposed) setAll(current => current.length ? current : page.titles);
-          } catch { /* The retry action remains available. */ }
-        }
-      }
-    }
-    setIndexing(true);
-    timer = setTimeout(refresh, 200);
-    return () => { disposed = true; clearTimeout(timer); };
-  }, [revision, serverUrl]);
+    let running = false;
+    let timer: number;
+    let status: CatalogStatus | null = null;
+    const readStatus = () => invoke<CatalogStatus>("catalog_status", { serverUrl });
 
-  const searchIndex = useMemo(() => all.map(t =>
-    normalize([t.title_ru, t.title_en, ...(t.aliases ?? [])].join(" "))), [all]);
-  const titles = useMemo(() => {
-    const words = normalize(query).split(" ").filter(Boolean);
-    return words.length ? all.filter((_, i) => words.every(w => searchIndex[i].includes(w))) : all;
-  }, [query, all, searchIndex]);
-  return { titles, all, total: all.length, indexing, searching: indexing, failed,
-    retry: () => setRevision(n => n + 1) };
+    async function run(mode: SyncMode = "auto") {
+      if (running || disposed) return;
+      running = true;
+      window.clearTimeout(timer);
+      if (!status || mode !== "auto") setState({ serverUrl, status, busy: true });
+      let polling = true;
+      async function poll() {
+        try {
+          const next = await readStatus();
+          if (!polling || disposed) return;
+          status = next;
+          if (mode !== "auto" || !status.error) setState({ serverUrl, status, busy: true });
+        } catch { /* The sync result is authoritative. */ }
+        if (polling && !disposed) timer = window.setTimeout(poll, 500);
+      }
+      void poll();
+      try {
+        status = await invoke<CatalogStatus>("catalog_sync", { serverUrl, mode });
+      } catch (reason) {
+        status = {
+          dataset_id: status?.dataset_id ?? null,
+          revision: status?.revision ?? null,
+          checked_at: status?.checked_at ?? null,
+          applied_at: status?.applied_at ?? null,
+          size_bytes: status?.size_bytes ?? 0,
+          phase: "error", error: reason === "invalid" ? "invalid" : "storage", progress: null,
+        };
+      } finally {
+        polling = false;
+        running = false;
+        window.clearTimeout(timer);
+      }
+      if (disposed) return;
+      setState({ serverUrl, status, busy: false });
+      // Rust enforces the per-server deadline, including retries after failure.
+      const due = (status.checked_at ?? 0) * 1000 + 30 * 60_000 - Date.now();
+      timer = window.setTimeout(auto, due > 0 ? Math.min(due, 60_000) : 60_000);
+    }
+    const auto = () => void run();
+    const onVisible = () => { if (!document.hidden) auto(); };
+    sync.current = run;
+    window.addEventListener("focus", auto);
+    window.addEventListener("online", auto);
+    document.addEventListener("visibilitychange", onVisible);
+    timer = window.setTimeout(auto, 0);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", auto);
+      window.removeEventListener("online", auto);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [serverUrl]);
+
+  const current = state.serverUrl === serverUrl;
+  return {
+    serverUrl,
+    status: current ? state.status : null,
+    busy: !current || state.busy,
+    retry: () => sync.current("refresh"),
+    restore: () => sync.current("restore"),
+  };
+}
+
+export type Discovery = ReturnType<typeof useDiscovery>;
+
+export type CatalogFilters = {
+  genres: string[];
+  source: number;
+  status: number;
+  era: number;
+  length: number;
+  sort: number;
+};
+
+type CatalogPage = {
+  titles: TitleSummary[];
+  total: number;
+  featured: TitleSummary[];
+  genres: [string, number][];
+  counts: Record<"source" | "status" | "era" | "length", number[]>;
+};
+
+type PageQuery = {
+  query: string;
+  filters: CatalogFilters;
+  weights: Record<string, number>;
+};
+
+export const pageSize = 36;
+
+export function useCatalogPage(catalog: Discovery, request: PageQuery | null, limit: number) {
+  const { serverUrl, status } = catalog;
+  const dataset = status?.dataset_id;
+  const revision = status?.revision;
+  const [loaded, setLoaded] = useState<{
+    serverUrl: string;
+    dataset: string | null | undefined;
+    revision: number | null | undefined;
+    request: PageQuery;
+    page: CatalogPage;
+  }>();
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const page = revision != null && loaded?.serverUrl === serverUrl ? loaded.page : undefined;
+  const previous = loaded?.request === request && loaded?.dataset === dataset &&
+    loaded?.revision === revision ? page : undefined;
+
+  useEffect(() => {
+    if (!request || revision == null || (previous && previous.titles.length >= Math.min(limit, previous.total))) {
+      setLoading(false);
+      setFailed(false);
+      return;
+    }
+    let cancelled = false;
+    async function readPages(request: PageQuery) {
+      // Append on "Show more". After a revision change, replace the entire visible
+      // range atomically so shifted boundaries cannot duplicate cards.
+      const titles = previous ? [...previous.titles] : [];
+      let page: CatalogPage;
+      do {
+        page = await invoke<CatalogPage>("catalog_page", {
+          serverUrl,
+          request: { ...request, offset: titles.length, limit: pageSize },
+        });
+        if (cancelled) return;
+        titles.push(...page.titles);
+      } while (titles.length < Math.min(limit, page.total) && page.titles.length === pageSize);
+      setLoaded({ serverUrl, dataset, revision, request, page: { ...page, titles } });
+    }
+
+    setLoading(true);
+    setFailed(false);
+    void readPages(request).catch(() => {
+      if (!cancelled) setFailed(true);
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [request, limit, serverUrl, dataset, revision, attempt, previous]);
+
+  return { page, loading, failed, retry: () => setAttempt(n => n + 1) };
 }
