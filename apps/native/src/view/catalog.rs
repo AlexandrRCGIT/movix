@@ -10,6 +10,44 @@ const NEXT: &str = "M9 18l6-6-6-6";
 const BACK: &str = "M15 18l-6-6 6-6";
 const BOOKMARK: &str = "M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z";
 
+// One-based indices. A gap represents at least two omitted pages.
+fn page_numbers(current: usize, pages: usize) -> Vec<Option<usize>> {
+    if pages <= 7 {
+        return (1..=pages).map(Some).collect();
+    }
+    if current <= 4 {
+        vec![
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(5),
+            None,
+            Some(pages),
+        ]
+    } else if current >= pages - 3 {
+        vec![
+            Some(1),
+            None,
+            Some(pages - 4),
+            Some(pages - 3),
+            Some(pages - 2),
+            Some(pages - 1),
+            Some(pages),
+        ]
+    } else {
+        vec![
+            Some(1),
+            None,
+            Some(current - 1),
+            Some(current),
+            Some(current + 1),
+            None,
+            Some(pages),
+        ]
+    }
+}
+
 fn info(t: &Value) -> String {
     std::iter::once(number(&t["year"]))
         .chain(
@@ -304,7 +342,11 @@ impl App {
             return None;
         }
         let at = self.slide % featured.len();
-        let t = &featured[at];
+        let (from, blend) = self.motion.slide_progress().unwrap_or((at, 1.));
+        let previous = featured.get(from).unwrap_or(&featured[at]);
+        let current = &featured[at];
+        let t = if blend < 0.5 { previous } else { current };
+        let alpha = (2. * blend - 1.).abs();
         let height = (self.width * 0.26).clamp(280., 385.);
         let pad = (self.width * 0.03).clamp(28., 52.);
         let size = (self.width * 0.033).clamp(30., 58.);
@@ -331,15 +373,19 @@ impl App {
         .style(|_, s| surface(ACCENT, BG, 99., s));
         let copy = column![
             bold(label, 13)
-                .color(color!(0xe4e6ed))
+                .color(color!(0xe4e6ed).scale_alpha(alpha))
                 .line_height(Pixels(20.)),
-            container(bold(self.name(t), size.round() as u32).line_height(Pixels(line)))
-                .max_height(line * max_lines)
-                .clip(true),
+            container(
+                bold(self.name(t), size.round() as u32)
+                    .color(FG.scale_alpha(alpha))
+                    .line_height(Pixels(line))
+            )
+            .max_height(line * max_lines)
+            .clip(true),
             container(
                 text(synopsis)
                     .size(14)
-                    .color(color!(0xdddfe3))
+                    .color(color!(0xdddfe3).scale_alpha(alpha))
                     .line_height(Pixels(20.3))
             )
             .max_width(480)
@@ -362,13 +408,26 @@ impl App {
             .width(Fill)
             .height(height)
             .style(|_| panel(color!(0x161b22), 24.))];
-        if let Some(art) = self.artwork_view(
-            &[string(&t["backdrop"]), string(&t["poster_url"])],
-            0.78 * width,
-            height,
-            24.,
-        ) {
-            hero = hero.push(container(art).align_right(Fill));
+        let art = |title: &Value, opacity: f32| {
+            self.artwork_layer(
+                &[string(&title["backdrop"]), string(&title["poster_url"])],
+                0.78 * width,
+                height,
+                24.,
+                opacity,
+            )
+            .map(|layer| container(layer).align_right(Fill))
+        };
+        let next = art(current, blend);
+        if blend < 1. {
+            // If the next image is missing, fade into the header background.
+            let strength = if next.is_some() { 1. } else { 1. - blend };
+            if let Some(old) = art(previous, strength) {
+                hero = hero.push(old);
+            }
+        }
+        if let Some(new) = next {
+            hero = hero.push(new);
         }
         for shade in [bottom, left] {
             hero = hero.push(container(space()).width(Fill).height(Fill).style(move |_| {
@@ -576,9 +635,9 @@ impl App {
             }
         }
         let matches: Ui = if any {
-            container(scrollable(
-                container(genres.wrap()).padding(padding::right(14)),
-            ))
+            container(
+                scrollable(container(genres.wrap()).padding(padding::right(14))).id("genre-list"),
+            )
             .max_height(260)
             .into()
         } else {
@@ -628,6 +687,97 @@ impl App {
             .padding(20)
             .style(|_| panel(SHEET, 20.))
             .into()
+    }
+
+    fn pagination(&self, total: usize) -> Ui<'static> {
+        let pages = total.div_ceil(PAGE_SIZE).max(1);
+        let current = self.offset / PAGE_SIZE + 1;
+        let go = |page: usize| {
+            (!self.loading && (1..=pages).contains(&page) && page != current)
+                .then(|| Msg::Offset((page - 1) * PAGE_SIZE))
+        };
+        let arrow = |path: &str, label: &str, page: usize| -> Ui<'static> {
+            let msg = go(page);
+            let ink = if msg.is_some() { FG } else { color!(0x777780) };
+            let link = press(container(glyph(path, ink, 23.)).center(44))
+                .padding(0)
+                .on_press_maybe(msg)
+                .style(move |_, s| {
+                    surface(
+                        if s == button::Status::Disabled {
+                            SIDE
+                        } else {
+                            PANEL
+                        },
+                        ink,
+                        22.,
+                        s,
+                    )
+                });
+            iced::widget::tooltip(
+                link,
+                text(label.to_owned()).size(13),
+                iced::widget::tooltip::Position::Top,
+            )
+            .gap(6)
+            .padding(8)
+            .style(|_| panel(PANEL, 8.))
+            .into()
+        };
+        let mut nav = row![arrow(
+            "M20 12H4 M11 5l-7 7 7 7",
+            self.tr("Предыдущая страница", "Previous page"),
+            current - 1
+        )]
+        .spacing(6)
+        .align_y(Center);
+        for page in page_numbers(current, pages) {
+            if let Some(number) = page {
+                let selected = number == current;
+                nav = nav.push(
+                    press(container(text(number.to_string()).size(15)).center(42))
+                        .padding(0)
+                        .on_press_maybe(go(number))
+                        .style(move |_, s| {
+                            if selected {
+                                surface(ACCENT, BG, 21., s)
+                            } else {
+                                surface(
+                                    Color::TRANSPARENT,
+                                    if s == button::Status::Disabled {
+                                        MUTED
+                                    } else {
+                                        FG
+                                    },
+                                    21.,
+                                    s,
+                                )
+                            }
+                        }),
+                );
+            } else {
+                nav = nav.push(container(note("…")).center_x(42));
+            }
+        }
+        nav = nav.push(arrow(
+            "M4 12H20 M13 5l7 7-7 7",
+            self.tr("Следующая страница", "Next page"),
+            current + 1,
+        ));
+        let end = (self.offset + self.titles.len()).min(total);
+        let summary = format!(
+            "{}–{} {} {total}",
+            (self.offset + 1).min(end),
+            end,
+            self.tr("из", "of")
+        );
+        container(
+            column![nav, note(summary).size(13)]
+                .spacing(12)
+                .align_x(Center),
+        )
+        .center_x(Fill)
+        .into()
     }
 
     pub(super) fn catalog(&self) -> Ui<'_> {
@@ -731,31 +881,36 @@ impl App {
             grid = grid.push(line);
         }
         body = body.push(space().height(22)).push(grid);
-        let end = self.offset + self.titles.len();
-        if self.offset > 0 || total > end as u64 {
-            let nav = row![
-                action(
-                    self.tr("‹  Назад", "‹  Previous"),
-                    (!self.loading && self.offset > 0)
-                        .then_some(Msg::Offset(self.offset.saturating_sub(PAGE_SIZE))),
-                    false
-                ),
-                note(format!("{}–{} / {total}", self.offset + 1, end)),
-                action(
-                    self.tr("Дальше  ›", "Next  ›"),
-                    (!self.loading && total > end as u64).then_some(Msg::Offset(end)),
-                    true
-                )
-            ]
-            .spacing(18)
-            .align_y(Center);
+        if total > PAGE_SIZE as u64 || self.offset > 0 {
             body = body
                 .push(space().height(32))
-                .push(container(nav).center_x(Fill));
+                .push(self.pagination(total as usize));
         }
         container(body)
             .center_x(Fill)
             .padding(padding::bottom(64))
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pagination_keeps_endpoints_neighbors_and_a_stable_width() {
+        for pages in 1..=392 {
+            for current in 1..=pages {
+                let items = page_numbers(current, pages);
+                assert_eq!(items.len(), pages.min(7));
+                assert_eq!(items[0], Some(1));
+                assert_eq!(items.last(), Some(&Some(pages)));
+                for number in current.saturating_sub(1).max(1)..=(current + 1).min(pages) {
+                    assert!(items.contains(&Some(number)));
+                }
+                let numbers: Vec<_> = items.into_iter().flatten().collect();
+                assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]));
+            }
+        }
     }
 }

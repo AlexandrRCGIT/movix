@@ -730,7 +730,13 @@ impl App {
                     return self.refresh(true);
                 }
             }
-            Msg::Slide(index) => self.slide = index,
+            Msg::Slide(index) => {
+                let len = list(&self.meta["featured"]).len();
+                if index < len && index != self.slide % len {
+                    self.motion.slide = Some((self.slide % len, std::time::Instant::now()));
+                    self.slide = index;
+                }
+            }
             Msg::Layout => {
                 self.list_mode = !self.list_mode;
                 self.motion.layout.to(self.list_mode);
@@ -799,6 +805,7 @@ impl App {
                         });
                         self.titles.extend(list(&v["titles"]).iter().cloned());
                         v["titles"] = Value::Null;
+                        self.motion.slide = None;
                         self.meta = v;
                         let images = self.artwork();
                         if moved && self.page == Page::Catalog && self.selected.is_null() {

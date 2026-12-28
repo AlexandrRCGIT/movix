@@ -2,7 +2,7 @@ use crate::{video::Setting, Msg};
 use iced::{
     advanced::{
         layout, mouse, overlay, renderer,
-        widget::{tree, Operation, Tree},
+        widget::{operation::scrollable, tree, Id, Operation, Tree},
         Clipboard, Layout, Shell, Widget,
     },
     animation::Easing,
@@ -10,12 +10,14 @@ use iced::{
 };
 use std::time::{Duration, Instant};
 
+const SLIDE: Duration = Duration::from_millis(320);
 const FADE: Duration = Duration::from_millis(180);
 
 #[derive(Default)]
 pub struct Motion {
     switches: [Transition; 3],
     pub layout: Transition,
+    pub slide: Option<(usize, Instant)>,
     artwork_until: Option<Instant>,
 }
 
@@ -52,12 +54,22 @@ impl Motion {
         self.artwork_until = Some(start + FADE);
         start
     }
+    pub fn slide_progress(&self) -> Option<(usize, f32)> {
+        self.slide.map(|(from, start)| {
+            let t = (start.elapsed().as_secs_f32() / SLIDE.as_secs_f32()).min(1.);
+            (from, t * t * (3. - 2. * t))
+        })
+    }
     pub fn active(&self) -> bool {
-        self.artwork_until.is_some()
+        self.slide.is_some()
+            || self.artwork_until.is_some()
             || self.layout.0.is_some()
             || self.switches.iter().any(|slot| slot.0.is_some())
     }
     pub fn finish_frame(&mut self, now: Instant) {
+        self.slide = self
+            .slide
+            .filter(|(_, start)| now.saturating_duration_since(*start) < SLIDE);
         self.artwork_until = self.artwork_until.filter(|until| *until > now);
         for slot in self.switches.iter_mut().chain([&mut self.layout]) {
             if slot.0.as_ref().is_some_and(|a| !a.is_animating(now)) {
@@ -77,6 +89,7 @@ pub fn opacity(start: Instant) -> f32 {
 struct Wheel {
     pending: f32,
     last: Option<Instant>,
+    in_genres: bool,
 }
 impl Wheel {
     fn push(&mut self, lines: f32, now: Instant) -> f32 {
@@ -104,10 +117,53 @@ impl Wheel {
     }
 }
 
-struct Smooth<'a>(Element<'a, Msg>);
+// Iced may keep a wheel transaction on the outer view even after the pointer
+// enters the genre list. Route directly to its actual layout bounds, including
+// the parent offset, and consume overscroll at both ends.
+struct GenreScroll {
+    pointer: mouse::Cursor,
+    offset: Vector,
+    dy: f32,
+    hit: bool,
+}
+
+impl Operation for GenreScroll {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+        if !self.hit {
+            visit(self);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        state: &mut dyn scrollable::Scrollable,
+    ) {
+        if id == Some(&Id::new("main")) {
+            self.offset = translation;
+        } else if id == Some(&Id::new("genre-list")) && (self.pointer + self.offset).is_over(bounds)
+        {
+            self.hit = true;
+            state.scroll_by(
+                scrollable::AbsoluteOffset { x: 0., y: self.dy },
+                bounds,
+                content,
+            );
+        }
+    }
+}
+
+struct Smooth<'a>(Element<'a, Msg>, bool);
 
 pub fn smooth<'a>(content: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
-    Element::new(Smooth(content.into()))
+    smooth_page(content, false)
+}
+
+pub fn smooth_page<'a>(content: impl Into<Element<'a, Msg>>, genres: bool) -> Element<'a, Msg> {
+    Element::new(Smooth(content.into(), genres))
 }
 
 fn wheel_event(y: f32) -> Event {
@@ -167,18 +223,43 @@ impl Widget<Msg, Theme, Renderer> for Smooth<'_> {
         let wheel = tree.state.downcast_mut::<Wheel>();
         let child = self.0.as_widget_mut();
         let state = &mut tree.children[0];
+        let mut scroll_genres = |dy| {
+            if !self.1 || !cursor.is_over(layout.bounds()) {
+                return false;
+            }
+            let mut op = GenreScroll {
+                pointer: cursor,
+                offset: Vector::ZERO,
+                dy,
+                hit: false,
+            };
+            child.operate(state, layout, r, &mut op);
+            op.hit
+        };
         let first;
         let mut event = event;
         match event {
             Event::Mouse(mouse::Event::WheelScrolled {
                 delta: mouse::ScrollDelta::Lines { x, y },
             }) if *x == 0. && *y != 0. && cursor.is_over(layout.bounds()) => {
-                first = wheel_event(wheel.push(*y, Instant::now()));
+                let step = wheel.push(*y, Instant::now());
+                wheel.in_genres = scroll_genres(-step * 60.);
+                if wheel.in_genres {
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
+                }
+                first = wheel_event(step);
                 event = &first;
             }
             Event::Window(window::Event::RedrawRequested(now)) if wheel.last.is_some() => {
+                let in_genres = wheel.in_genres;
                 let step = wheel.advance(*now);
-                if step != 0. {
+                if in_genres {
+                    if !scroll_genres(-step * 60.) {
+                        *wheel = Wheel::default();
+                    }
+                } else if step != 0. {
                     // A consumed scroll must not capture RedrawRequested for the rest of the window.
                     let mut messages = Vec::new();
                     let mut local = Shell::new(&mut messages);
@@ -199,6 +280,14 @@ impl Widget<Msg, Theme, Renderer> for Smooth<'_> {
                         shell.publish(msg);
                     }
                 }
+            }
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { y, .. },
+            }) if scroll_genres(-*y) => {
+                *wheel = Wheel::default();
+                shell.capture_event();
+                shell.request_redraw();
+                return;
             }
             Event::Mouse(
                 mouse::Event::ButtonPressed(_)
@@ -307,5 +396,78 @@ mod tests {
         assert!(!motion.active());
         assert_eq!(motion.switch(Setting::Opening, false), 0.);
         assert_eq!(motion.layout.value(true), 1.);
+    }
+}
+
+#[cfg(test)]
+mod genre_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct List(f32);
+
+    impl scrollable::Scrollable for List {
+        fn snap_to(&mut self, _: scrollable::RelativeOffset<Option<f32>>) {
+            unreachable!()
+        }
+        fn scroll_to(&mut self, _: scrollable::AbsoluteOffset<Option<f32>>) {
+            unreachable!()
+        }
+        fn scroll_by(
+            &mut self,
+            delta: scrollable::AbsoluteOffset,
+            bounds: Rectangle,
+            content: Rectangle,
+        ) {
+            self.0 = (self.0 + delta.y).clamp(0., content.height - bounds.height);
+        }
+    }
+
+    #[test]
+    fn nested_wheel_stays_in_translated_genres_at_both_limits() {
+        let mut main = List(250.);
+        let mut list = List::default();
+        let bounds = Rectangle {
+            x: 20.,
+            y: 500.,
+            width: 800.,
+            height: 260.,
+        };
+        let content = Rectangle {
+            height: 840.,
+            ..bounds
+        };
+        for (y, dy, hit, expected) in [
+            (425., 3000., true, 580.),
+            (425., 3000., true, 580.),
+            (425., -3000., true, 0.),
+            (425., -3000., true, 0.),
+            (525., 100., false, 0.),
+            (225., 100., false, 0.),
+        ] {
+            let mut op = GenreScroll {
+                pointer: mouse::Cursor::Available(iced::Point::new(300., y)),
+                offset: Vector::ZERO,
+                dy,
+                hit: false,
+            };
+            op.scrollable(
+                Some(&Id::new("main")),
+                bounds,
+                content,
+                Vector::new(0., main.0),
+                &mut main,
+            );
+            op.scrollable(
+                Some(&Id::new("genre-list")),
+                bounds,
+                content,
+                Vector::ZERO,
+                &mut list,
+            );
+            assert_eq!(op.hit, hit);
+            assert_eq!(list.0, expected);
+            assert_eq!(main.0, 250.);
+        }
     }
 }

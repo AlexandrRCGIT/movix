@@ -300,6 +300,16 @@ impl App {
         height: impl Into<iced::Length>,
         radius: f32,
     ) -> Option<Ui<'static>> {
+        self.artwork_layer(urls, width, height, radius, 1.)
+    }
+    fn artwork_layer(
+        &self,
+        urls: &[&str],
+        width: impl Into<iced::Length>,
+        height: impl Into<iced::Length>,
+        radius: f32,
+        strength: f32,
+    ) -> Option<Ui<'static>> {
         let (width, height) = (width.into(), height.into());
         let mut available = urls.iter().filter_map(|url| match self.images.get(*url)? {
             Artwork::Ready(art, start) => Some((art, start)),
@@ -314,8 +324,8 @@ impl App {
                 .border_radius(radius)
         };
         let opacity = motion::opacity(*start);
-        if opacity >= 1. {
-            return Some(layer(art).into());
+        if opacity >= 1. || strength < 1. {
+            return Some(layer(art).opacity(opacity * strength).into());
         }
         let base: Ui = match available.next() {
             Some((other, time)) => layer(other).opacity(motion::opacity(*time)).into(),
@@ -441,7 +451,7 @@ impl App {
         };
         column![
             self.header(),
-            motion::smooth(
+            motion::smooth_page(
                 scrollable(
                     container(content)
                         .padding(iced::Padding {
@@ -464,7 +474,8 @@ impl App {
                 })
                 .id("main")
                 .height(Fill)
-                .width(Fill)
+                .width(Fill),
+                self.expanded && self.page == Page::Catalog && !detail
             )
         ]
         .height(Fill)
