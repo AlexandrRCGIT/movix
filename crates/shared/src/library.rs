@@ -57,3 +57,60 @@ pub struct UpdateWatchProgressRequest {
     pub position_sec: f64,
     pub duration_sec: f64,
 }
+
+/// A missing key represents an unset field. An empty object is a tombstone.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LibraryRecord {
+    pub title_id: String,
+    pub revision: i64,
+    pub fields: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LibraryChanges {
+    pub records: Vec<LibraryRecord>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryOperation {
+    pub operation_id: uuid::Uuid,
+    pub title_id: String,
+    pub base_revision: i64,
+    pub patch: serde_json::Map<String, serde_json::Value>,
+}
+
+pub fn validate_library_patch(patch: &serde_json::Map<String, serde_json::Value>) -> bool {
+    !patch.is_empty()
+        && patch.iter().all(|(field, v)| match field.as_str() {
+            "status" => v.is_null() || serde_json::from_value::<AnimeListStatus>(v.clone()).is_ok(),
+            "favorite" | "watched" => v.is_null() || v.is_boolean(),
+            "progress" | "summary" | "legacy" => v.is_null() || v.is_object(),
+            "history" => v.is_null() || v.is_array(),
+            field if episode_field(field) => v.is_null() || v.is_object(),
+            _ => false,
+        })
+}
+
+fn episode_field(field: &str) -> bool {
+    let mut parts = field.split(':');
+    parts.next() == Some("episode")
+        && (0..2).all(|_| parts.next().is_some_and(|n| n.parse::<u32>().is_ok()))
+        && parts.next().is_none()
+}
+
+impl LibraryOperation {
+    pub fn new(
+        title_id: String,
+        base_revision: i64,
+        patch: serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
+        Self {
+            operation_id: uuid::Uuid::new_v4(),
+            title_id,
+            base_revision,
+            patch,
+        }
+    }
+}
