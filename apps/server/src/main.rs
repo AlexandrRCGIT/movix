@@ -2,8 +2,12 @@ mod auth;
 mod catalog;
 mod config;
 mod error;
+mod media;
 mod providers;
+mod publication;
 mod routes;
+#[cfg(test)]
+mod simulation;
 mod state;
 
 use axum::{
@@ -33,6 +37,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::from_env();
     let provider = routes::kodik::KodikState {
         http: reqwest::Client::builder()
+            .user_agent(concat!("MoveX/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(8))
             .build()?,
         token: config.kodik_api_token.take(),
@@ -48,6 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Configure a private JWT_SECRET of at least 32 bytes".into());
     }
+    let media = media::router().await?;
     let catalog = catalog::Catalog::start(provider.clone());
     let app = Router::new()
         .route(
@@ -82,6 +89,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(provider)
         .route("/api/catalog", get(catalog::get_catalog))
         .with_state(catalog)
+        .merge(media)
         .layer(cors.clone());
 
     // A standalone desktop installation can run the provider without a database.

@@ -10,22 +10,22 @@
 
 ## Запуск Backend в Docker (на ПК)
 ```bash
-cp .env.example .env
-docker compose up -d --build
+./infra/init-env.sh
+docker compose up -d --build --wait
 ```
-Проверка: `curl http://localhost:8080/health` -> `{"status":"ok"}`.
+Проверьте доступность API командой `curl http://localhost:8080/health`. Сбор каталога продолжается в фоне. Настройка токена Kodik, HTTPS и постоянных томов описана в [инструкции для локального стенда](docs/local-dev.md).
 
 ## Локальный запуск с Kodik на Windows
 
 Укажите `KODIK_API_TOKEN` в локальном `.env` в корне проекта. Для первой сборки выполните `cargo build -p movex-server`, затем `npm run build` из `apps/desktop` и `cargo build --release -p movex-desktop --features custom-protocol` из корня. Поместите `libmpv-2.dll` рядом с клиентом в `target/release`.
 
-Открывайте `MoveX.cmd`. Если сервер на порту 8080 уже доступен, клиент использует его. Иначе запускается `movex-server --kodik-only` на 127.0.0.1:8080 без PostgreSQL. Этот режим предоставляет только проверку связи и поиск в Kodik. Сервер работает в фоне до завершения процесса или перезагрузки. Для библиотеки и комнат используйте полный сервер. Адрес клиента по умолчанию — `http://localhost:8080`.
+Открывайте `MoveX.cmd`. Если сервер на порту 8080 уже доступен, клиент использует его. Иначе запускается `movex-server --kodik-only` на 127.0.0.1:8080 без PostgreSQL. В этом режиме доступны каталог, кэш изображений и проверка связи. Сервер работает в фоне до завершения процесса или перезагрузки. Для библиотеки и комнат используйте полный сервер. Адрес клиента по умолчанию — `http://localhost:8080`.
 
 ## Запуск Desktop-клиента (macOS)
-Требуются Node.js, Rust (`rustup`) и (для следующих этапов плеера) `mpv` (`brew install mpv`).
+Требуются Node.js 22.18+ для тестов, Rust (`rustup`) и `mpv` (`brew install mpv`).
 ```bash
 cd apps/desktop
-npm install
+npm ci
 npm run tauri dev
 ```
-В разделе **Настройки** клиента можно указать адрес ПК с Docker-бэкендом (например, `http://192.168.1.50:8080`) и проверить соединение.
+В разделе **Настройки** укажите `http://localhost:8080` и проверьте соединение. По умолчанию Docker публикует порт только на этом компьютере.
