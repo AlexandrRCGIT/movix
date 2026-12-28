@@ -279,7 +279,6 @@ struct Layer<'a, 'b> {
     popup: &'a mut Popup<'b>,
     tree: &'a mut Tree,
     anchor: Rectangle,
-    up: bool,
 }
 
 impl<'b> Popup<'b> {
@@ -292,7 +291,6 @@ impl<'b> Popup<'b> {
             popup: self,
             tree,
             anchor,
-            up: false,
         }))
     }
 }
@@ -309,38 +307,41 @@ fn placement(anchor: Rectangle, bounds: Size, width: f32) -> (Size, bool) {
         up,
     )
 }
-impl Layer<'_, '_> {
-    fn visible(&self, mut bounds: Rectangle) -> Rectangle {
-        let amount = self.popup.reveal.min(1.);
-        let height = bounds.height;
-        bounds.height *= amount;
-        let offset = (1. - amount) * height.min(110.);
-        if self.up {
-            bounds.y += height - bounds.height - offset;
-        } else {
-            bounds.y += offset;
-        }
-        bounds
-    }
+// Keep the panel at full size and move it behind the trigger edge.
+// The overlay itself is just the exposed area, including its hit target.
+fn popup_layout(
+    anchor: Rectangle,
+    x: f32,
+    node: layout::Node,
+    up: bool,
+    reveal: f32,
+) -> layout::Node {
+    let size = node.size();
+    let shown = size.height * reveal.clamp(0., 1.);
+    let gap = 9. * reveal.min(1.) + (reveal - 1.).max(0.) * size.height.min(110.);
+    let (top, inside) = if up {
+        (anchor.y - gap - shown, 0.)
+    } else {
+        (anchor.y + anchor.height + gap, shown - size.height)
+    };
+    layout::Node::with_children(
+        Size::new(size.width, shown),
+        vec![node.move_to(Point::new(0., inside))],
+    )
+    .move_to(Point::new(x, top))
 }
+
 impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
     fn layout(&mut self, r: &Renderer, bounds: Size) -> layout::Node {
         let a = self.anchor;
         let (size, up) = placement(a, bounds, self.popup.width);
-        self.up = up;
         let node = self.popup.body.as_widget_mut().layout(
             self.tree,
             r,
             &layout::Limits::new(Size::ZERO, size),
         );
         let x = (a.x + a.width - size.width).clamp(12., (bounds.width - size.width - 12.).max(12.));
-        let y = if up {
-            a.y - 9. - node.size().height
-        } else {
-            a.y + a.height + 9.
-        };
-        let distance = (1. - self.popup.reveal) * node.size().height.min(110.);
-        node.move_to(Point::new(x, y + if up { distance } else { -distance }))
+        popup_layout(a, x, node, up, self.popup.reveal)
     }
     fn draw(
         &self,
@@ -350,12 +351,13 @@ impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
         l: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
-        let visible = self.visible(l.bounds());
+        let visible = l.bounds();
+        let content = l.children().next().unwrap();
         let draw = |r: &mut Renderer| {
             self.popup
                 .body
                 .as_widget()
-                .draw(self.tree, r, theme, style, l, cursor, &visible)
+                .draw(self.tree, r, theme, style, content, cursor, &visible)
         };
         if self.popup.reveal >= 1. {
             draw(r);
@@ -364,7 +366,10 @@ impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
         }
     }
     fn operate(&mut self, l: Layout<'_>, r: &Renderer, op: &mut dyn Operation) {
-        self.popup.body.as_widget_mut().operate(self.tree, l, r, op)
+        self.popup
+            .body
+            .as_widget_mut()
+            .operate(self.tree, l.children().next().unwrap(), r, op)
     }
     fn mouse_interaction(
         &self,
@@ -372,13 +377,16 @@ impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
         cursor: mouse::Cursor,
         r: &Renderer,
     ) -> mouse::Interaction {
-        if self.popup.closing || !cursor.is_over(self.visible(l.bounds())) {
+        if self.popup.closing || !cursor.is_over(l.bounds()) {
             return mouse::Interaction::None;
         }
-        self.popup
-            .body
-            .as_widget()
-            .mouse_interaction(self.tree, l, cursor, &l.bounds(), r)
+        self.popup.body.as_widget().mouse_interaction(
+            self.tree,
+            l.children().next().unwrap(),
+            cursor,
+            &l.bounds(),
+            r,
+        )
     }
     fn update(
         &mut self,
@@ -389,10 +397,16 @@ impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Msg>,
     ) {
-        if self.popup.closing {
+        // Continue updating visual states while exiting, without accepting input.
+        if self.popup.closing
+            && !matches!(
+                event,
+                Event::Window(iced::window::Event::RedrawRequested(_))
+            )
+        {
             return;
         }
-        let inside = cursor.is_over(self.visible(l.bounds()));
+        let inside = !self.popup.closing && cursor.is_over(l.bounds());
         let cursor = if inside {
             cursor
         } else {
@@ -427,7 +441,7 @@ impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
         self.popup.body.as_widget_mut().update(
             self.tree,
             event,
-            l,
+            l.children().next().unwrap(),
             cursor,
             r,
             clipboard,
@@ -443,6 +457,38 @@ impl overlay::Overlay<Msg, Theme, Renderer> for Layer<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn menu_retracts_as_one_surface_into_its_trigger() {
+        let anchor = Rectangle {
+            x: 300.,
+            y: 390.,
+            width: 100.,
+            height: 36.,
+        };
+        for up in [false, true] {
+            for height in [72., 200., 375.] {
+                for amount in [1., 0.8, 0.5, 0.1, 0.] {
+                    let panel = layout::Node::new(Size::new(240., height));
+                    let mask = popup_layout(anchor, 160., panel, up, amount);
+                    let viewport = Layout::new(&mask);
+                    let bounds = viewport.bounds();
+                    let body = viewport.children().next().unwrap().bounds();
+                    assert_eq!(body.height, height);
+                    assert_eq!(bounds.height, height * amount);
+                    if up {
+                        assert_eq!(body.y, bounds.y);
+                        assert!(
+                            (bounds.y + bounds.height - (anchor.y - 9. * amount)).abs() < 0.001
+                        );
+                    } else {
+                        assert!((body.y + body.height - bounds.y - bounds.height).abs() < 0.001);
+                        assert!((bounds.y - anchor.y - anchor.height - 9. * amount).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn opens_away_from_window_edges() {
         let window = Size::new(960., 640.);

@@ -5,7 +5,6 @@ const CLEAR: Color = Color::TRANSPARENT;
 const SKY: Color = color!(0xa7d3ff);
 const PLAY_ICON: &str = "M6 3.5 21 12 6 20.5Z";
 const BACK_ICON: &str = "m12 5-7 7 7 7 M5 12h15";
-const BOOKMARK_ICON: &str = "M6 3h12v18l-6-4-6 4Z";
 
 fn glyph<'a>(path: &str, ink: Color, filled: bool) -> Ui<'a> {
     let fill = if filled { "white" } else { "none" };
@@ -203,14 +202,31 @@ impl App {
             .cloned();
         controls = controls
             .push(self.select(Menu::Status, statuses, selected, |c| Msg::StatusChange(c.0)))
-            .push(pill(
-                self.tr("Избранное", "Favorites"),
-                BOOKMARK_ICON,
-                saved,
-                if saved { color!(0x1b3654) } else { PANEL },
-                if saved { SKY } else { FG },
-                Msg::Bookmark(t.clone()),
-            ));
+            .push(
+                crate::focus::button(
+                    row![
+                        self.bookmark_icon(string(&t["id"]), saved),
+                        text(if saved {
+                            self.tr("В избранном", "In favorites")
+                        } else {
+                            self.tr("В избранное", "Add to favorites")
+                        })
+                        .size(14)
+                        .width(if self.en { 106 } else { 98 })
+                    ]
+                    .spacing(6)
+                    .align_y(Center),
+                )
+                .padding([6, 12])
+                .style(move |_, status| {
+                    super::pill(
+                        if saved { color!(0x1b3654) } else { PANEL },
+                        if saved { SKY } else { FG },
+                        status,
+                    )
+                })
+                .on_press(Msg::Bookmark(t.clone())),
+            );
         info = info.push(controls.wrap());
         let mut presentation = Row::new().spacing(24);
         if !string(&t["poster_url"]).is_empty() {

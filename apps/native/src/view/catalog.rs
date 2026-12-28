@@ -148,6 +148,26 @@ impl App {
         }
     }
 
+    pub(super) fn bookmark_icon(&self, id: &str, saved: bool) -> Ui<'static> {
+        let size = if saved {
+            self.motion.bookmark_size(id)
+        } else {
+            17.
+        };
+        let icon: Ui = if saved {
+            let bytes = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#8fcaff" stroke="#8fcaff" stroke-width="2" d="{BOOKMARK}"/></svg>"##
+            );
+            svg(svg::Handle::from_memory(bytes.into_bytes()))
+                .width(size)
+                .height(size)
+                .into()
+        } else {
+            glyph(BOOKMARK, FG, size)
+        };
+        container(icon).center(24).into()
+    }
+
     fn save_title<'a>(&self, t: &Value, hero: bool) -> Ui<'a> {
         let saved = self.record(string(&t["id"]))["favorite"] == true;
         let bg = if hero {
@@ -157,17 +177,7 @@ impl App {
         } else {
             color!(0x101015, 0.6)
         };
-        let icon = if saved {
-            let bytes = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#8fcaff" stroke="#8fcaff" stroke-width="2" d="{BOOKMARK}"/></svg>"##
-            );
-            svg(svg::Handle::from_memory(bytes.into_bytes()))
-                .width(17)
-                .height(17)
-                .into()
-        } else {
-            glyph(BOOKMARK, FG, 17.)
-        };
+        let icon = self.bookmark_icon(string(&t["id"]), saved);
         round_button(
             icon,
             if hero { 40. } else { 32. },

@@ -89,11 +89,11 @@ impl Widget<Msg, Theme, Renderer> for Reveal<'_> {
         shell: &mut Shell<'_, Msg>,
         viewport: &Rectangle,
     ) {
-        if !self.interactive {
+        if !self.interactive && !matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
             return;
         }
         if let Some(clip) = l.bounds().intersection(viewport) {
-            let pointer = if cursor.is_over(clip) {
+            let pointer = if self.interactive && cursor.is_over(clip) {
                 cursor
             } else {
                 mouse::Cursor::Unavailable

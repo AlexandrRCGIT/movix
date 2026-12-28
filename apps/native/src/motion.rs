@@ -71,6 +71,7 @@ impl Spring {
 }
 
 const SLIDE: Duration = Duration::from_millis(320);
+const BOOKMARK: Duration = Duration::from_millis(390);
 const FADE: Duration = Duration::from_millis(180);
 
 #[derive(Default)]
@@ -79,6 +80,7 @@ pub struct Motion {
     pub filters: Spring,
     pub detail_started: Option<Instant>,
     pub detail_done: Option<Instant>,
+    bookmarks: std::collections::HashMap<String, Instant>,
     switches: [Transition; 3],
     pub layout: Transition,
     pub slide: Option<(usize, Instant)>,
@@ -106,7 +108,33 @@ impl Transition {
     }
 }
 
+fn bookmark_scale(elapsed: Duration) -> f32 {
+    // Compress, pop, then settle without moving the surrounding controls.
+    let t = elapsed.as_secs_f32() / BOOKMARK.as_secs_f32();
+    let (a, b, u) = if t < 0.16 {
+        (1., 0.78, t / 0.16)
+    } else if t < 0.45 {
+        (0.78, 1.34, (t - 0.16) / 0.29)
+    } else if t < 0.73 {
+        (1.34, 0.94, (t - 0.45) / 0.28)
+    } else {
+        (0.94, 1., ((t - 0.73) / 0.27).min(1.))
+    };
+    a + (b - a) * u * u * (3. - 2. * u)
+}
+
 impl Motion {
+    pub fn bookmark(&mut self, id: String) {
+        self.bookmarks.insert(id, Instant::now());
+    }
+
+    pub fn bookmark_size(&self, id: &str) -> f32 {
+        17. * self
+            .bookmarks
+            .get(id)
+            .map_or(1., |start| bookmark_scale(start.elapsed()))
+    }
+
     pub fn toggle(&mut self, setting: Setting, on: bool) {
         self.switches[setting as usize].to(on);
     }
@@ -125,7 +153,8 @@ impl Motion {
         })
     }
     pub fn active(&self) -> bool {
-        self.menu.start.is_some()
+        !self.bookmarks.is_empty()
+            || self.menu.start.is_some()
             || self.filters.start.is_some()
             || self.detail_done.is_some()
             || self.slide.is_some()
@@ -134,6 +163,8 @@ impl Motion {
             || self.switches.iter().any(|slot| slot.0.is_some())
     }
     pub fn finish_frame(&mut self, now: Instant) {
+        self.bookmarks
+            .retain(|_, start| now.saturating_duration_since(*start) < BOOKMARK);
         self.menu.finish(now);
         self.filters.finish(now);
         if self
@@ -591,6 +622,18 @@ mod spring_tests {
         assert!(!s.visible());
     }
 
+    #[test]
+    fn bookmark_animation_is_scoped_and_finishes_at_rest() {
+        let mut motion = Motion::default();
+        motion.bookmark("selected".into());
+        assert_eq!(motion.bookmark_size("other"), 17.);
+        assert!(bookmark_scale(Duration::from_millis(60)) < 0.8);
+        assert!(bookmark_scale(Duration::from_millis(175)) > 1.3);
+        assert_eq!(bookmark_scale(BOOKMARK), 1.);
+        motion.finish_frame(Instant::now() + BOOKMARK);
+        assert!(!motion.active());
+        assert_eq!(motion.bookmark_size("selected"), 17.);
+    }
     #[test]
     fn title_bar_finishes_and_stops_requesting_frames() {
         let now = Instant::now();

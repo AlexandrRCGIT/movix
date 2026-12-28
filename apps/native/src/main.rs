@@ -110,7 +110,7 @@ enum Msg {
     SyncAccount,
     Merge(bool),
     Resolve(usize, bool),
-    Profile(bool, Result<Value, String>),
+    Profile(bool, Option<String>, Result<Value, String>),
     Cache(bool),
     Reveal,
     DataInfo,
@@ -345,6 +345,10 @@ impl App {
             return Task::none();
         };
         self.busy = true;
+        let bookmark = match &action {
+            Action::Change { id, patch } if patch["favorite"] == true => Some(id.clone()),
+            _ => None,
+        };
         let sync = matches!(
             action,
             Action::Auth { .. }
@@ -355,7 +359,7 @@ impl App {
         );
         Task::perform(
             accounts::profile(self.root.clone(), self.server.clone(), owner, action),
-            move |r| Msg::Profile(sync, r),
+            move |r| Msg::Profile(sync, bookmark, r),
         )
     }
     fn change(&mut self, title: &Value, mut patch: Value) -> Work {
@@ -963,7 +967,7 @@ impl App {
                 self.saved = v;
                 return self.artwork();
             }
-            Msg::Profile(sync, r) => {
+            Msg::Profile(sync, bookmark, r) => {
                 self.busy = false;
                 if self.closing && self.queue.is_empty() {
                     return iced::exit();
@@ -979,6 +983,11 @@ impl App {
                             self.error = None
                         }
                         self.profile = v;
+                        if let Some(id) = bookmark {
+                            if self.record(&id)["favorite"] == true {
+                                self.motion.bookmark(id);
+                            }
+                        }
                         let art = self.resolve_saved();
                         if sync
                             && !self.profile["user"].is_null()
