@@ -224,11 +224,22 @@ fn public_title(
         title["title_ru"] = json!(label);
     }
     title["aliases"] = json!(aliases);
-    title["available_episodes"] = json!(rows
-        .iter()
-        .filter_map(|r| r["available_episodes"].as_u64())
-        .max()
-        .unwrap_or(0));
+    let mut available = BTreeSet::new();
+    for row in &rows {
+        for season in row["seasons"].as_array().into_iter().flatten() {
+            for episode in season["episodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["available"] == true)
+            {
+                if let (Some(s), Some(e)) = (season["label"].as_str(), episode["label"].as_str()) {
+                    available.insert((s, e));
+                }
+            }
+        }
+    }
+    title["available_episodes"] = json!(available.len());
     title["updated_at"] = json!(rows.iter().filter_map(|r| r["updated_at"].as_str()).max());
     for row in &mut rows {
         row.as_object_mut().unwrap().remove("id");
