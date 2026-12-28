@@ -1,11 +1,17 @@
 # MoveX
 
-Кроссплатформенное десктоп-приложение для просмотра аниме (Tauri v2 + Rust + React + Axum + PostgreSQL).
+В ветке `disign-reborn` основной клиент AnimeView для Windows и macOS написан на Rust с Iced и libmpv. Для запуска из корня выполните `cargo run --locked -p movex-native`. На macOS установите mpv через Homebrew. На Windows поместите `libmpv-2.dll` рядом с исполняемым файлом.
+
+[Снимки нативного интерфейса и сборка](docs/reborn/README.md) · [Техническое задание](docs/reborn/SPEC.md) · [Ревью и приёмка](docs/reborn/REVIEW.md)
+
+Старый клиент Tauri сохранён для сравнения и проверки переноса данных. Инструкции npm ниже относятся только к нему.
 
 ## Структура
 - `crates/shared` — общие DTO, модели API, типы `AnimeProvider` и Watch Party.
 - `apps/server` — бэкенд на Rust (`axum` + `sqlx` + PostgreSQL + WebSocket Watch Party).
-- `apps/desktop` — десктоп-клиент (Tauri v2 + React + TypeScript + Tailwind CSS + i18n).
+- `apps/native` — клиент на Rust без WebView.
+- `crates/desktop-core` — общее ядро каталога, профиля и плеера.
+- `apps/desktop` — прежний десктоп-клиент (Tauri v2 + React + TypeScript + Tailwind CSS + i18n).
 - `migrations` — SQL-миграции PostgreSQL.
 
 ## Запуск Backend в Docker (на ПК)
