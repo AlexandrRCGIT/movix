@@ -242,3 +242,13 @@
 @keyframes show-page {
   from { opacity:0; transform:translate(var(--entry-x,0px),var(--entry-y,0px)); }
 }
+
+.catalog-state { display:flex; flex-wrap:wrap; align-items:center; gap:10px; font-size:14px; color:#bcdcff; }
+.catalog-state progress { width:128px; height:7px; accent-color:var(--blue); }
+.catalog-note .catalog-state { justify-content:center; }
+.catalog-offline {
+  position:fixed; z-index:30; bottom:20px; left:50%; translate:-50% 0;
+  display:flex; align-items:center; gap:16px; max-width:90%; width:max-content;
+  padding:12px 18px; border-radius:14px; background:#252529; box-shadow:0 6px 24px #0006;
+}
+.catalog-offline button { font-size:14px; color:var(--blue); }
