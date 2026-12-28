@@ -152,3 +152,30 @@ export interface PlayerStateDto {
   cache_duration_sec: number;
   buffering: boolean;
 }
+
+export interface CatalogManifest {
+  dataset_id: string;
+  schema_version: number;
+  revision: number;
+  min_from: number;
+  published_at: string;
+  snapshot_bytes: number;
+  snapshot_sha256: string;
+}
+
+export interface CatalogHeader {
+  dataset_id: string;
+  schema_version: number;
+  from: number | null;
+  to: number;
+  count: number;
+}
+
+export type CatalogOperation =
+  | { op: "upsert"; title_id: string; title: { title_id: string; sources: unknown[] } }
+  | { op: "delete"; title_id: string };
+
+export interface ProviderConfig {
+  version: number;
+  origins: { kodik_player: string };
+}

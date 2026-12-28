@@ -2,6 +2,7 @@ mod auth;
 mod catalog;
 mod config;
 mod error;
+mod providers;
 mod routes;
 mod state;
 
@@ -39,17 +40,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|| routes::kodik::DEFAULT_API.into()),
         player_origin: routes::kodik::configured_origin("KODIK_PLAYER_BASE")?,
     };
+    providers::init(provider.player_origin.as_deref())?;
+    let production = std::env::var("MOVEX_ENV").as_deref() == Ok("production");
+    if production
+        && (config.jwt_secret.len() < 32
+            || config.jwt_secret == "change-me-to-a-long-random-secret")
+    {
+        return Err("Configure a private JWT_SECRET of at least 32 bytes".into());
+    }
     let catalog = catalog::Catalog::start(provider.clone());
     let app = Router::new()
         .route(
             "/health",
             get(|| async { Json(serde_json::json!({ "status": "ok" })) }),
         )
-        .route("/api/kodik/search", get(routes::kodik::search))
-        .route("/api/kodik/list", get(routes::kodik::list))
+        .route("/api/v1/providers/config", get(providers::config));
+    let app = if production {
+        app
+    } else {
+        app.route("/api/kodik/search", get(routes::kodik::search))
+            .route("/api/kodik/list", get(routes::kodik::list))
+    };
+    let origins = std::env::var("MOVEX_CORS_ORIGINS")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            let mut list =
+                "tauri://localhost,http://tauri.localhost,https://tauri.localhost".to_string();
+            if !production {
+                list.push_str(",http://localhost:1420");
+            }
+            list
+        });
+    let cors = CorsLayer::permissive().allow_origin(
+        origins
+            .split(',')
+            .map(|s| s.trim().parse::<axum::http::HeaderValue>())
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    let app = app
         .with_state(provider)
         .route("/api/catalog", get(catalog::get_catalog))
-        .with_state(catalog);
+        .with_state(catalog)
+        .layer(cors.clone());
 
     // A standalone desktop installation can run the provider without a database.
     if std::env::args().skip(1).any(|arg| arg == "--kodik-only") {
@@ -97,8 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(app_state);
 
     let app = app
-        .merge(services)
-        .layer(CorsLayer::permissive())
+        .merge(services.layer(cors))
         .layer(TraceLayer::new_for_http());
 
     let addr = format!("{}:{}", config.host, config.port);

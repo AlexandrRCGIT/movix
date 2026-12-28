@@ -22,7 +22,7 @@ function ImageAttempts({ src, fallback, alt = "", ...props }: Props) {
       aria-label={alt || undefined}><Film aria-hidden="true" /></span>;
   }
   const retry = attempt === 1 && url.includes("imgcache") && url.includes("?url=") ? "&retry=1" : "";
-  return <img {...props} key={attempt} alt={alt} decoding="async" src={url + retry}
+  return <img loading="lazy" {...props} key={attempt} alt={alt} decoding="async" src={url + retry}
     onLoad={e => e.currentTarget.classList.add("loaded")}
     onError={e => {
       e.currentTarget.style.visibility = "hidden";

@@ -1,0 +1,16 @@
+{
+  "manifest": {
+    "dataset_id": "example", "schema_version": 1, "revision": 43, "min_from": 12,
+    "published_at": "2026-01-15T16:32:10Z", "snapshot_bytes": 3821600,
+    "snapshot_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "config": {"version": 8, "origins": {"kodik_player": "https://player.example.org"}},
+  "header": {"dataset_id": "example", "schema_version": 1, "from": 41, "to": 43, "count": 2},
+  "operations": [
+    {"op": "upsert", "title_id": "17", "title": {
+      "title_id": "17", "id": "17", "provider": "anilibria", "title_ru": "Север",
+      "genres": ["Драма"], "sources": [{"provider": "anilibria", "material_id": "17"}]
+    }},
+    {"op": "delete", "title_id": "42"}
+  ]
+}

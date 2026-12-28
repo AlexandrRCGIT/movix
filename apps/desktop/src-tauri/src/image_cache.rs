@@ -22,6 +22,8 @@ pub struct ImageCache {
     client: Client,
     cleaning: AtomicBool,
     downloads: tokio::sync::Semaphore,
+    // Limit duplicate in-flight requests without retaining a map of every URL.
+    stripes: [tokio::sync::Mutex<()>; 64],
 }
 
 impl ImageCache {
@@ -33,6 +35,7 @@ impl ImageCache {
             client,
             cleaning: AtomicBool::new(false),
             downloads: tokio::sync::Semaphore::new(8),
+            stripes: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
         }
     }
 
@@ -86,6 +89,8 @@ impl ImageCache {
         url: &str,
     ) -> Result<(Vec<u8>, &'static str), String> {
         let key = Self::key_for_url(url);
+        let stripe = u8::from_str_radix(&key[..2], 16).unwrap() as usize % self.stripes.len();
+        let _request = self.stripes[stripe].lock().await;
 
         if let Some(path) = self.find_cached(&key) {
             if let Ok(bytes) = fs::read(&path) {
@@ -97,23 +102,26 @@ impl ImageCache {
         }
 
         let _slot = self.downloads.acquire().await.map_err(|e| e.to_string())?;
-        let resp = self
+        let mut resp = self
             .client
             .get(url)
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .map_err(|e| format!("Failed to fetch image: {e}"))?;
+            .map_err(|_| "Failed to fetch image")?;
 
         if !resp.status().is_success() {
             return Err(format!("Image HTTP {}", resp.status()));
         }
 
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("Failed to read image bytes: {e}"))?
-            .to_vec();
+        let max_bytes = self.limit_bytes.min(16 * 1024 * 1024) as usize;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| "Incomplete image")? {
+            if bytes.len() + chunk.len() > max_bytes {
+                return Err("Image exceeds cache limit".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
 
         let ext = Self::image_ext(&bytes).ok_or("Invalid image response")?;
 
@@ -258,6 +266,37 @@ fn _check_path(_p: &Path) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_requests_share_one_download_and_survive_offline() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/api/v1/media/asset/480",
+            listener.local_addr().unwrap()
+        );
+        let server = std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = client.read(&mut request).unwrap();
+            client.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 12\r\n\r\nRIFF1234WEBP").unwrap();
+        });
+        let dir = std::env::temp_dir().join(format!("movex-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = Arc::new(ImageCache::new(
+            dir.clone(),
+            DEFAULT_CACHE_LIMIT_BYTES,
+            Client::new(),
+        ));
+        let (a, b) = tokio::join!(cache.get_or_fetch(&url), cache.get_or_fetch(&url));
+        server.join().unwrap();
+        assert_eq!(a.unwrap(), b.unwrap());
+        assert_eq!(cache.get_or_fetch(&url).await.unwrap().1, "image/webp");
+        assert_eq!(cache.stats().file_count, 1);
+        cache.clear().unwrap();
+        assert_eq!(cache.stats().size_bytes, 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn rejects_queue_responses_instead_of_caching_as_webp() {
