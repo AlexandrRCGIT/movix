@@ -134,18 +134,10 @@ pub async fn ws_room(
             return Err(room_missing());
         }
     }
-    Ok(upgrade(ws, handle, auth.user_id, auth.username))
-}
-
-fn upgrade(
-    ws: WebSocketUpgrade,
-    handle: Arc<RoomHandle>,
-    user: Uuid,
-    username: String,
-) -> Response {
-    ws.max_message_size(16 * 1024)
+    Ok(ws
+        .max_message_size(16 * 1024)
         .max_frame_size(16 * 1024)
-        .on_upgrade(move |socket| handle_ws(socket, handle, user, username))
+        .on_upgrade(move |socket| handle_ws(socket, handle, state, auth)))
 }
 
 async fn send(socket: &mut WebSocket, msg: &ServerWsMessage) -> bool {
@@ -195,7 +187,17 @@ async fn apply(
     Ok(())
 }
 
-async fn handle_ws(mut socket: WebSocket, handle: Arc<RoomHandle>, user: Uuid, username: String) {
+async fn handle_ws(
+    mut socket: WebSocket,
+    handle: Arc<RoomHandle>,
+    state: AppState,
+    auth: AuthUser,
+) {
+    let AuthUser {
+        user_id: user,
+        username,
+        session_id,
+    } = auth;
     let connection = Uuid::new_v4();
     let mut room = handle.room.lock().await;
     let now = Instant::now();
@@ -218,10 +220,18 @@ async fn handle_ws(mut socket: WebSocket, handle: Arc<RoomHandle>, user: Uuid, u
 
     let mut last_seq = 0;
     let mut last_event = None;
+    let mut check_session = Instant::now() + SYNC_PERIOD;
     let mut idle_deadline = Instant::now() + CLIENT_TIMEOUT;
     loop {
         tokio::select! {
             _ = sleep_until(idle_deadline) => break,
+            _ = sleep_until(check_session) => {
+                if !matches!(timeout(WRITE_TIMEOUT, crate::auth::require_session(&state, user, session_id)).await, Ok(Ok(()))) {
+                    send(&mut socket, &error("unauthorized", "Session unavailable")).await;
+                    break;
+                }
+                check_session = Instant::now() + SYNC_PERIOD;
+            }
             delivery = events.recv() => {
                 let room = handle.room.lock().await;
                 if !room.has_connection(user, connection) {
@@ -471,6 +481,7 @@ mod tests {
         };
         let app = Router::new()
             .route("/api/auth/register", post(auth::register))
+            .route("/api/auth/logout", post(auth::logout))
             .route("/api/rooms", post(create_room))
             .route("/api/rooms/{code}", get(get_room))
             .route("/ws/rooms/{code}", get(ws_room))
@@ -601,11 +612,19 @@ mod tests {
             paused["state"]["position_sec"]
         );
         assert!(restored["state"]["host_deadline"].is_null());
+        http.post(format!("http://{addr}/api/auth/logout"))
+            .bearer_auth(&tokens[1])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        read_until(&mut guest, |e| e["code"] == "unauthorized").await;
         write(&mut returned, json!({"seq":1,"type":"end_room"})).await;
-        read_until(&mut guest, |e| e["reason"] == "host_ended").await;
+        read_until(&mut returned, |e| e["reason"] == "host_ended").await;
         assert_eq!(
             http.get(&endpoint)
-                .bearer_auth(&tokens[1])
+                .bearer_auth(&tokens[0])
                 .send()
                 .await
                 .unwrap()

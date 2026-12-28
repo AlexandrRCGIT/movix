@@ -36,5 +36,8 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSColor"] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
 
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
+
 [dev-dependencies]
 axum = "0.8"

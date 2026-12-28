@@ -9,9 +9,6 @@ export function readLibrary(key: string): TitleSummary[] {
   } catch { return []; }
 }
 
-export function storeLibrary(key: string, items: TitleSummary[]) {
-  try { localStorage.setItem(key, JSON.stringify(items)); } catch { /* Storage may be full. */ }
-}
 
 export function mergeTitles(...lists: TitleSummary[][]) {
   const unique = new Map<string, TitleSummary>();

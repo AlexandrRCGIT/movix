@@ -134,6 +134,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/library/changes", get(routes::library::changes))
+        .route(
+            "/api/library/operations",
+            post(routes::library::apply_operation),
+        )
         .route("/api/auth/refresh", post(auth::refresh))
         .route("/api/auth/me", get(auth::me))
         .route(

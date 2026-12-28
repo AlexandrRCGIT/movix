@@ -1,6 +1,8 @@
+mod accounts;
 mod catalog_store;
 mod catalog_sync;
 mod image_cache;
+mod library_store;
 mod player;
 mod providers;
 mod torrent;
@@ -731,6 +733,7 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
+            accounts::profile,
             catalog_sync::catalog_status,
             catalog_sync::catalog_sync,
             catalog_sync::catalog_origin,

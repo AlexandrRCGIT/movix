@@ -179,8 +179,8 @@ export function ProfilePanel({ locale, user, busy = false, error, pending = 0, m
         {user ? <p className="flex items-center gap-2 text-zinc-300 mt-1" role="status">
           {error ? <CloudOff size={15} /> : <Cloud size={15} />}{syncText}
         </p> : <p className="text-zinc-400 mt-1">{en
-          ? "Guest history stays on this device. Sign in to sync your library and watch together."
-          : "История гостя хранится на этом устройстве. Войдите для синхронизации библиотеки и совместного просмотра."}</p>}
+          ? "Guest history stays on this device. Sign in to sync your library."
+          : "История гостя хранится на этом устройстве. Войдите для синхронизации библиотеки."}</p>}
       </div>
       {user && <div className="flex gap-2 shrink-0">
         {!expired && <button type="button" className="profile-button" disabled={busy} onClick={onSync}>
@@ -293,7 +293,7 @@ export function HistoryList({ locale, records, query = "", onOpen, onResume, onS
               onClick={() => onResume(record)}>
               {watched ? <RotateCcw size={14} /> : <Play size={14} fill="currentColor" />}{resume}
             </button>}
-            {onRemove && <button type="button" title={remove} aria-label={remove}
+            {onRemove && (progress || record.watched) && <button type="button" title={remove} aria-label={remove}
               className="p-2 rounded-full text-zinc-400 hover:bg-white/10 hover:text-white" onClick={() => onRemove(record)}>
               <Trash2 size={16} />
             </button>}

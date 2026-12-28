@@ -31,7 +31,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
   callbacks.current = { visible, onEnd, onReset, failure };
   const episodeKey = JSON.stringify([episode.season, episode.label ?? episode.number]);
   const lastEpisode = useRef(episodeKey);
-  const pending = useRef({ paused: false, resume: 0, force: false });
+  const pending = useRef({ paused: false, resume: episode.resume_sec ?? 0, force: false });
   const paint = useRef(0);
   const ready = useRef(false);
   const queuedSeek = useRef<number | null>(null);
@@ -52,7 +52,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
     let kodikLink = embedUrl(episode.kodik_origin, episode.kodik_path);
     let checkedOrigin = !!choice?.refreshed;
     if (lastEpisode.current !== episodeKey) {
-      pending.current = { paused: false, resume: 0, force: false };
+      pending.current = { paused: false, resume: episode.resume_sec ?? 0, force: false };
     }
     lastEpisode.current = episodeKey;
     ready.current = false;
@@ -239,7 +239,8 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
     state, setState, error, setError, sources, selectedQuality, current, pause, seek, embed,
     embedTime: (seconds: number, duration: boolean) => {
       if (!duration) pending.current.resume = seconds;
-      setState(previous => duration ? { ...previous, duration_sec: seconds } : { ...previous, position_sec: seconds });
+      current.current = { ...current.current, [duration ? "duration_sec" : "position_sec"]: seconds };
+      setState(current.current);
     },
     closePlayer: () => { mark.current("close"); close.current(); },
     switchQuality: (quality: string) => {

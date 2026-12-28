@@ -73,7 +73,11 @@ pub fn decode_access_token(token: &str, secret: &str) -> Result<AuthUser, AppErr
     })
 }
 
-async fn require_session(state: &AppState, user: Uuid, session: Uuid) -> Result<(), AppError> {
+pub(crate) async fn require_session(
+    state: &AppState,
+    user: Uuid,
+    session: Uuid,
+) -> Result<(), AppError> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE id=$1 AND user_id=$2 AND expires_at>now())")
         .bind(session).bind(user).fetch_one(&state.db).await?;
     if exists {

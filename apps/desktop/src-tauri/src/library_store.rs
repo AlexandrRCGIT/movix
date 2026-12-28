@@ -147,7 +147,7 @@ fn view(conn: &Connection) -> DbResult<Value> {
                 conflicts.push(json!({"title_id":e.server.title_id,"field":field,"local":v,"remote":fields.get(field)}));
             }
         }
-        if !fields.is_empty() {
+        if fields.keys().any(|k| k != "summary" && k != "legacy") {
             fields.insert("title_id".into(), json!(e.server.title_id));
             records.push(fields);
         }
@@ -157,6 +157,37 @@ fn view(conn: &Connection) -> DbResult<Value> {
 
 pub fn snapshot(dir: &Path) -> Result<Value, String> {
     transaction(dir, view)
+}
+
+/// Import once, including the completion marker in the same SQLite transaction.
+/// A failed import must leave both the old WebView data and guest library intact.
+pub fn import_guest(dir: &Path, records: Vec<Value>) -> Result<(), String> {
+    transaction(dir, |conn| {
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS imports(source TEXT PRIMARY KEY)")?;
+        if conn.execute("INSERT OR IGNORE INTO imports VALUES('webview')", [])? == 0 {
+            return Ok(());
+        }
+        for item in records {
+            let Value::Object(mut fields) = item else {
+                return Err(rusqlite::Error::InvalidQuery);
+            };
+            let Some(Value::String(id)) = fields.remove("title_id") else {
+                return Err(rusqlite::Error::InvalidQuery);
+            };
+            if id.trim().is_empty() || id.len() > 512 || !validate_library_patch(&fields) {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            let mut e = entry(conn, &id)?;
+            let existing = e.effective();
+            for (key, value) in fields {
+                if !existing.contains_key(&key) {
+                    e.set(key, value, false);
+                }
+            }
+            save(conn, &e)?;
+        }
+        Ok(())
+    })
 }
 
 pub fn change(dir: &Path, id: &str, patch: Value) -> Result<Value, String> {

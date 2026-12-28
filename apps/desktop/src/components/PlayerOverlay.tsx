@@ -37,7 +37,7 @@ export interface VoiceoverOption {
 interface PlayerOverlayProps {
   backdrop?: string | null;
   locale: "ru" | "en";
-  onStarted?: () => void;
+  onProgress?: (position: number, duration: number) => void;
   actionAt?: number;
   titleId: string;
   titleName: string;
@@ -88,7 +88,7 @@ function formatTime(sec: number): string {
 export function PlayerOverlay({
   backdrop,
   locale,
-  onStarted,
+  onProgress,
   actionAt,
   titleId,
   titleName,
@@ -151,12 +151,32 @@ export function PlayerOverlay({
       setControlsVisible(true);
     }, labels.playbackError);
   const prebuffering = ["loading", "restoring", "waiting"].includes(state.phase);
+  const checkpoint = () => {
+    if (!recorded.current) return;
+    const { position_sec, duration_sec, eof_reached } = current.current;
+    const duration = duration_sec || episode.duration_sec || 0;
+    onProgress?.(eof_reached && duration ? duration : position_sec, duration);
+  };
+  useLayoutEffect(() => {
+    recorded.current = false;
+    const timer = window.setInterval(() => {
+      if (!current.current.paused) checkpoint();
+    }, 12000);
+    window.addEventListener("pagehide", checkpoint);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", checkpoint);
+      checkpoint();
+      recorded.current = false;
+    };
+  }, [episode.id, titleId]);
   useEffect(() => {
-    if (!recorded.current && state.phase === "playing" && state.video_ready) {
+    const player = current.current;
+    if (!recorded.current && player.phase === "playing" && player.video_ready) {
       recorded.current = true;
-      onStarted?.();
-    }
-  }, [state.phase, state.video_ready, onStarted]);
+      checkpoint();
+    } else if (player.paused || player.eof_reached) checkpoint();
+  }, [state.phase, state.video_ready, state.paused, state.eof_reached, state.paused && state.position_sec]);
   const fill = Math.min(1, state.cache_duration_sec / (state.target_sec || 3));
   const lastSeekSentRef = useRef<number>(0);
   const lastNonZeroVolumeRef = useRef<number>(100);
@@ -525,10 +545,16 @@ export function PlayerOverlay({
         >
           {embed && <KodikFrame key={embed} src={embed} onTime={embedTime}
             onStarted={() => {
-              if (!recorded.current) onStarted?.();
+              current.current = { ...current.current, paused: false, eof_reached: false };
               recorded.current = true;
+              checkpoint();
             }}
-            onEnd={() => { if (autoplayEnabled && hasNextEpisode) setNextCountdown(5); }} />}
+            onPause={() => { current.current = { ...current.current, paused: true }; checkpoint(); }}
+            onEnd={() => {
+              current.current = { ...current.current, eof_reached: true };
+              checkpoint();
+              if (autoplayEnabled && hasNextEpisode) setNextCountdown(5);
+            }} />}
           {!embed && (!revealed || prebuffering || state.buffering) && !error && (
             <div
               onClick={(e) => e.stopPropagation()}

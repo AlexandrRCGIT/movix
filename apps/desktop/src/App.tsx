@@ -4,7 +4,11 @@ import { MenuSelect } from "./components/MenuSelect";
 import { EpisodeSearch, searchEpisodes } from "./components/EpisodeSearch";
 import { localCard, sameEpisode, type CatalogTitle, type Voice } from "./catalogCard";
 import { CatalogSettings } from "./components/CatalogSettings";
-import { mergeTitles, readLibrary, storeLibrary, useDiscovery } from "./components/useDiscovery";
+import { HeaderProfile, ProfilePanel, HistoryList, LibraryStatus } from "./components/ProfilePanel";
+import type { ProfileRecord } from "./components/profileTypes";
+import { useProfile } from "./useProfile";
+import { clearHistory, compact, progressPatch, resumeAt } from "./profileData";
+import { mergeTitles, useDiscovery } from "./components/useDiscovery";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -35,24 +39,12 @@ import type {
 
 type Tab = "catalog" | "favorites" | "watched" | "watchParty" | "settings";
 
-function loadFavorites(): Set<string> {
-  try {
-    const raw = localStorage.getItem("movex_favorites");
-    if (!raw) return new Set();
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === "string")) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
 export function App() {
   useSmoothScroll();
   const [locale, setLocale] = useState<Locale>("ru");
   const t = dictionaries[locale];
 
   const [tab, setTab] = useState<Tab>("catalog");
-  const [favorites, setFavorites] = useState<Set<string>>(() => loadFavorites());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [serverUrl, setServerUrl] = useState<string>(
     () => localStorage.getItem("movex_server_url") || "http://localhost:8080",
@@ -97,55 +89,30 @@ export function App() {
   const setPlayingEpisode = (ep: Episode | null, at = performance.now()) => {
     if (!playingEpisode && ep) returnScroll.current = window.scrollY;
     setActionAt(at);
-    updateEpisode(ep);
+    updateEpisode(ep ? { ...ep, resume_sec: resumeAt(selectedRecord, ep) } : null);
   };
-  const [roomCode, setRoomCode] = useState("");
-
   const [catalogServer, setCatalogServer] = useState(serverUrl.trim());
   const deferredSearch = useDeferredValue(searchQuery.trim());
   const query = tab === "catalog" ? deferredSearch : "";
   const catalog = useDiscovery(catalogServer);
   const navTrack = useSelectionTrack(playingEpisode ? "player" : selectedTitle ? "detail" : tab, locale);
   const providerTrack = useSelectionTrack(!playingEpisode && selectedTitle ? selectedTitle.summary.id + sourceTab : "", locale);
-  const [saved, setSaved] = useState(() => readLibrary("movex_bookmarks"));
-  const [history, setHistory] = useState(() => readLibrary("movex_history"));
-  const preferences = useMemo(() => mergeTitles(saved, history), [saved, history]);
-  useEffect(() => {
-    if (!catalog.status?.revision) return;
-    let stale = false;
-    const ids = [...new Set([...favorites, ...preferences.map(t => t.id)])];
-    if (!ids.length) return;
-    void invoke<Record<string, TitleSummary>>("catalog_resolve", { serverUrl: catalogServer, ids }).then(map => {
-      if (stale) return;
-      const next = new Set([...favorites].map(id => map[id]?.id ?? id));
-      const bookmarks = mergeTitles([...favorites].flatMap(id => map[id] ? [map[id]] : []),
-        saved.map(item => map[item.id] ?? item)).filter(item => next.has(item.id));
-      const recent = mergeTitles(history.map(item => map[item.id] ?? item));
-      setSaved(bookmarks);
-      setHistory(recent);
-      setFavorites(next);
-      storeLibrary("movex_bookmarks", bookmarks);
-      storeLibrary("movex_history", recent);
-      localStorage.setItem("movex_favorites", JSON.stringify([...next]));
-      localStorage.removeItem("movex_discovery_v1");
-    }).catch(() => {});
-    return () => { stale = true; };
-  }, [catalog.status?.revision, catalog.status?.dataset_id, catalogServer]);
-  const toggleFavorite = (item: TitleSummary) => {
-    const next = new Set(favorites);
-    const list = saved.filter(t => t.id !== item.id);
-    if (next.has(item.id)) next.delete(item.id);
-    else { next.add(item.id); list.unshift(item); }
-    setFavorites(next);
-    setSaved(list);
-    storeLibrary("movex_bookmarks", list);
-    localStorage.setItem("movex_favorites", JSON.stringify([...next]));
-  };
-  const remember = (item: TitleSummary) => {
-    const list = mergeTitles([item],history).slice(0,100);
-    setHistory(list);
-    storeLibrary("movex_history", list);
-  };
+  const profile = useProfile(catalogServer, catalog.status?.revision, catalog.status?.dataset_id);
+  const { favorites, saved, history, preferences } = useMemo(() => {
+    const saved = profile.records.filter(r => r.favorite);
+    const history = profile.records.filter(r => r.progress || r.watched || r.status)
+      .sort((a, b) => (b.progress?.updated_at ?? 0) - (a.progress?.updated_at ?? 0));
+    const titles = saved.flatMap(r => r.summary ? [r.summary] : []);
+    return {
+      saved: titles, history, favorites: new Set(saved.map(r => r.title_id)),
+      preferences: mergeTitles(titles, history.flatMap(r => r.summary ? [r.summary] : [])),
+    };
+  }, [profile.records]);
+  const change = (id: string, patch: object, title?: TitleSummary) =>
+    profile.run({ type: "change", id, patch: title ? { ...patch, summary: compact(title) } : patch });
+  const toggleFavorite = (item: TitleSummary) =>
+    change(item.id, { favorite: favorites.has(item.id) ? null : true }, item);
+  const selectedRecord = profile.records.find(r => r.title_id === selectedTitle?.summary.id);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -247,7 +214,7 @@ export function App() {
     }, back ? "back" : "page");
   }
 
-  const openTitle = async (id: string, preferred?: string) => {
+  const openTitle = async (id: string, preferred?: string, resume?: ProfileRecord) => {
     const attempt = ++opening.current;
     setOpeningId(id);
     setError(null);
@@ -267,6 +234,22 @@ export function App() {
         setSourceTab(card.episodes.length || !card.voices.length ? "anilibria" : "kodik");
         setKodikResults(card.voices);
         setSelectedKodikId((card.voices.find(v => v.episodes.length) ?? card.voices[0])?.id ?? "");
+        const p = resume?.progress;
+        if (p && p.provider !== "torrent") {
+          const kodik = (p.provider ?? resume?.legacy?.provider) === "kodik";
+          const voice = card.voices.find(v => v.id === p.voice);
+          const source = kodik ? voice?.episodes : card.episodes;
+          const episode = source?.find(ep => (ep.season ?? "1") === String(p.season ?? 1)
+            && (ep.label ?? String(ep.number)) === String(p.episode));
+          if (episode && (kodik || !preferred || preferred === card.details.release_id)) {
+            setSourceTab(kodik ? "kodik" : "anilibria");
+            if (voice) setSelectedKodikId(voice.id);
+            setSeason(episode.season ?? "1");
+            returnScroll.current = 0;
+            setActionAt(performance.now());
+            updateEpisode({ ...episode, resume_sec: resumeAt(resume, episode) });
+          }
+        }
         setTorrents(card.torrents);
         setTorrentError(null);
         setActiveTorrentSession(null);
@@ -345,7 +328,9 @@ export function App() {
         locale={locale}
         backdrop={banner || selectedTitle.summary.poster_url}
         actionAt={actionAt}
-        onStarted={() => remember(selectedTitle.summary)}
+        onProgress={(position, duration) => change(selectedTitle.summary.id,
+          progressPatch(playingEpisode, sourceTab, sourceTab === "torrent" ? "torrent" : activeVoiceoverId,
+            selectedTitle.release_id, position, duration), selectedTitle.summary)}
         titleId={selectedTitle.release_id ?? selectedTitle.summary.id}
         titleName={selectedTitle.summary.title_ru}
         episode={playingEpisode}
@@ -483,6 +468,9 @@ export function App() {
               </kbd>
             )}
           </form>
+          <HeaderProfile locale={locale} username={profile.user?.username}
+            attention={!!profile.error || profile.merge_available || !!profile.conflicts.length}
+            onClick={() => navigate("settings")} />
 
           <button
             type="button"
@@ -566,7 +554,9 @@ export function App() {
                     {selectedTitle.description}
                   </p>
                 )}
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <LibraryStatus locale={locale} status={selectedRecord?.status}
+                    onChange={status => change(selectedTitle.summary.id, { status }, selectedTitle.summary)} />
                   {activeEpisodes.length > 0 && sourceTab !== "torrent" && (
                     <button className="detail-play" onClick={() => setPlayingEpisode(activeEpisodes[0])}>
                       <Play size={16} fill="currentColor" />{t.title.play}
@@ -756,13 +746,37 @@ export function App() {
               </div>
             </div>
           </div>
-        ) : tab === "catalog" || tab === "favorites" || tab === "watched" ? (
+        ) : tab === "watched" ? (
+          <>
+            {error && <p role="alert" className="text-center text-rose-400">{error}</p>}
+            <HistoryList locale={locale} records={history}
+              onOpen={summary => void openTitle(summary.id)}
+              onResume={r => void openTitle(r.title_id, r.progress?.release_id, r)}
+              onRemove={r => change(r.title_id, clearHistory(r))}
+              onStatus={(r, status) => change(r.title_id, { status })} />
+          </>
+        ) : tab === "catalog" || tab === "favorites" ? (
+          <>
+          {tab === "catalog" && !query && history.some(r => r.progress && !r.progress.watched) && (
+            <div className="mx-auto max-w-7xl px-6 pt-4">
+              <h2 className="mb-2 font-semibold">{locale === "ru" ? "Продолжить просмотр" : "Continue watching"}</h2>
+              <div className="flex gap-3 overflow-x-auto">
+                {history.filter(r => r.progress && !r.progress.watched).slice(0, 8).map(r =>
+                  <button key={r.title_id} className="flex items-center gap-2 rounded-xl bg-zinc-900 p-3 text-sm hover:bg-violet-900"
+                    onClick={() => void openTitle(r.title_id, r.progress?.release_id, r)}>
+                    <Play size={14} className="shrink-0" />
+                    <span className="max-w-56 truncate">{r.summary?.title_ru ?? r.title_id}</span>
+                    <span className="text-violet-300">{r.progress?.episode}</span>
+                  </button>)}
+              </div>
+            </div>
+          )}
           <CatalogDiscoveryView
             key={tab}
             scope={tab}
             catalog={catalog}
             locale={locale}
-            titles={tab === "catalog" ? [] : tab === "watched" ? history : saved.filter(t => favorites.has(t.id))}
+            titles={tab === "catalog" ? [] : saved}
             query={query}
             error={error}
             clearError={() => setError(null)}
@@ -772,27 +786,24 @@ export function App() {
             preferences={preferences}
             bookmark={toggleFavorite}
           />
+          </>
         ) : tab === "watchParty" ? (
           <div className="rooms-pane max-w-lg mx-auto mt-16 space-y-6 bg-dark-surface-container-low/60 border border-dark-outline-variant/60 rounded-2xl p-6">
             <div>
               <h1 className="text-xl font-bold">{t.watchParty.title}</h1>
               <p className="text-sm text-zinc-400 mt-1">{t.watchParty.subtitle}</p>
             </div>
-            <div className="flex gap-2">
-              <input
-                value={roomCode}
-                onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
-                placeholder={t.watchParty.codePlaceholder}
-                className="flex-1 px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm focus:outline-none focus:border-violet-500"
-              />
-              <button className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-sm font-medium transition">
-                {t.watchParty.join}
-              </button>
-            </div>
+            <p className="text-sm text-zinc-400">{locale === "ru" ? "Подключение к комнатам появится в следующей версии клиента." : "Joining rooms is coming in a future client update."}</p>
           </div>
         ) : (
           <div className="settings-pane max-w-xl mx-auto p-8 space-y-6">
             <h1 className="text-2xl font-bold">{t.settings.title}</h1>
+            <ProfilePanel key={catalogServer} locale={locale} {...profile}
+              onAuth={(mode, username, password) => profile.run({ type: "auth", mode, username, password })}
+              onLogout={() => profile.run({ type: "logout" })}
+              onSync={() => profile.run({ type: "sync" })}
+              onMerge={accept => profile.run({ type: "merge", accept })}
+              onResolve={(id, field, use_local) => profile.run({ type: "resolve", id, field, use_local })} />
 
             <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-5 space-y-4">
               <div>

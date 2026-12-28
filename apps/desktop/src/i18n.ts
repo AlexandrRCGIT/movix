@@ -78,7 +78,7 @@ export const dictionaries = {
     settings: {
       title: "Настройки",
       serverUrl: "Адрес сервера MoveX (Backend)",
-      serverHint: "Укажите локальный адрес ПК с Docker-сервером, например http://192.168.1.50:8080",
+      serverHint: "Для входа нужен HTTPS. На этом ПК можно использовать http://localhost:8080.",
       checkConnection: "Проверить соединение",
       connected: "Сервер доступен",
       disconnected: "Сервер недоступен",
@@ -167,7 +167,7 @@ export const dictionaries = {
     settings: {
       title: "Settings",
       serverUrl: "MoveX Server URL (Backend)",
-      serverHint: "Enter your PC Docker server address, e.g. http://192.168.1.50:8080",
+      serverHint: "Sign-in requires HTTPS. On this PC you can use http://localhost:8080.",
       checkConnection: "Check connection",
       connected: "Server online",
       disconnected: "Server unreachable",

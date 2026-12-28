@@ -38,6 +38,7 @@ export interface SkipTimestamps {
 }
 
 export interface Episode {
+  resume_sec?: number;
   season?: string;
   label?: string;
   catalog_server?: string;
