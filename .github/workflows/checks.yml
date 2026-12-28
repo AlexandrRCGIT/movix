@@ -24,7 +24,13 @@ jobs:
       - run: ./infra/init-env.sh
       - run: docker compose --profile tls config --quiet
       - run: docker compose --profile tls run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
-      - run: docker compose build server
+      - run: |
+          export MOVEX_IMAGE=movex-server:${GITHUB_SHA} KODIK_API_TOKEN=ci-placeholder
+          docker compose -f docker-compose.yml -f infra/production.yml --profile tls config --quiet
+          docker compose -f docker-compose.yml -f infra/production.yml --profile tls run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
+          bash -n infra/receive-release.sh
+      - if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        run: docker compose build server
 
   windows:
     runs-on: windows-2022
@@ -43,3 +49,39 @@ jobs:
       - run: npm test
       - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
       - run: cargo +stable build --locked --release -p movex-desktop --features custom-protocol --target x86_64-pc-windows-msvc
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'AlexandrRCGIT/movix'
+    needs: [backend, windows]
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency: production
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: docker build -f apps/server/Dockerfile -t "movex-server:$GITHUB_SHA" .
+      - name: Deploy the current main revision
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo 'Superseded by a newer revision'
+            exit 0
+          fi
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "${DEPLOY_KEY:?}" > "$dir/key"
+          printf '%s\n' "${KNOWN_HOSTS:?}" > "$dir/known_hosts"
+          docker save "movex-server:$GITHUB_SHA" | gzip -1 |
+            ssh -T -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+              "deploy@${DEPLOY_HOST:?}" "$GITHUB_SHA"

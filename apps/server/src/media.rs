@@ -26,6 +26,13 @@ use tokio::{sync::oneshot, task::spawn_blocking, time::sleep};
 
 static REGISTRY: OnceLock<Registry> = OnceLock::new();
 
+#[derive(Clone, Copy)]
+pub enum Artwork {
+    Poster { eager: bool },
+    Background { eager: bool },
+    Still,
+}
+
 struct Registration {
     url: String,
     id: String,
@@ -77,12 +84,11 @@ impl Registry {
         wait.await?
     }
 
-    fn register(&self, url: &str, kind: &str) -> Option<String> {
-        let widths: &'static [u32] = match kind {
-            "poster" => &[240, 480, 800],
-            "background" => &[1920],
-            "preview" | "screenshot" => &[480],
-            _ => return None,
+    fn register(&self, url: &str, kind: Artwork) -> Option<String> {
+        let (widths, eager): (&'static [u32], bool) = match kind {
+            Artwork::Poster { eager } => (&[240, 480, 800], eager),
+            Artwork::Background { eager } => (&[1920], eager),
+            Artwork::Still => (&[480], false),
         };
         let mut url = Url::parse(url).ok()?;
         url.set_fragment(None);
@@ -90,7 +96,7 @@ impl Registry {
             self.cache.failures.fetch_add(1, Relaxed);
             return None;
         }
-        let item = Registration::new(url.into(), widths, kind == "poster" || kind == "background");
+        let item = Registration::new(url.into(), widths, eager);
         let id = item.id.clone();
         self.tx.send(Command::Register(item)).ok()?;
         Some(id)
@@ -180,26 +186,44 @@ impl Cache {
             .await
     }
 
+    async fn fetch_job(self: &Arc<Self>, client: &reqwest::Client, job: Job) -> String {
+        let id = job.id.clone();
+        if self.process(client, job).await.is_err() {
+            // reqwest errors may contain signed URLs. Log only the opaque ID.
+            self.failures.fetch_add(1, Relaxed);
+            tracing::debug!(%id, "image fetch or conversion failed");
+            let failed = id.clone();
+            if let Err(error) = self.database(move |db| db.postpone(&failed)).await {
+                tracing::warn!(%error, "image retry scheduling failed");
+                sleep(Duration::from_secs(5)).await;
+            }
+        }
+        id
+    }
+
     async fn run(self: Arc<Self>, client: reqwest::Client) {
+        use futures_util::{stream::FuturesUnordered, StreamExt};
+        const MAX_ACTIVE: usize = 6;
+        let mut pending = FuturesUnordered::new();
+        let mut active = Vec::new();
         loop {
-            match self.database(|db| db.next()).await {
-                Ok(Some(job)) => {
-                    let id = job.id.clone();
-                    if self.process(&client, job).await.is_err() {
-                        // reqwest errors may contain signed URLs. Log only the opaque ID.
-                        self.failures.fetch_add(1, Relaxed);
-                        tracing::debug!(%id, "image fetch or conversion failed");
-                        if let Err(error) = self.database(move |db| db.postpone(&id)).await {
-                            tracing::warn!(%error, "image retry scheduling failed");
-                            sleep(Duration::from_secs(5)).await;
-                        }
+            while active.len() < MAX_ACTIVE {
+                let excluded = active.clone();
+                match self.database(move |db| db.next_excluding(&excluded)).await {
+                    Ok(Some(job)) => {
+                        active.push(job.id.clone());
+                        pending.push(self.fetch_job(&client, job));
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(%error, "image queue unavailable");
+                        break;
                     }
                 }
-                Ok(None) => sleep(Duration::from_secs(1)).await,
-                Err(error) => {
-                    tracing::warn!(%error, "image queue unavailable");
-                    sleep(Duration::from_secs(5)).await;
-                }
+            }
+            tokio::select! {
+                Some(id) = pending.next(), if !active.is_empty() => active.retain(|v| v != &id),
+                _ = sleep(Duration::from_millis(300)), if active.len() < MAX_ACTIVE => {}
             }
         }
     }
@@ -223,7 +247,7 @@ impl Cache {
     }
 }
 
-pub fn register(url: &str, kind: &str) -> Option<String> {
+pub fn register(url: &str, kind: Artwork) -> Option<String> {
     REGISTRY.get()?.register(url, kind)
 }
 
@@ -347,17 +371,17 @@ mod tests {
         let app = routes(cache.clone());
         let registry = Registry::start(cache.clone())?;
         assert!(registry
-            .register("https://127.0.0.1/image", "poster")
+            .register("https://127.0.0.1/image", Artwork::Poster { eager: false })
             .is_none());
         assert!(registry
-            .register("https://evil.org/image", "poster")
+            .register("https://evil.org/image", Artwork::Poster { eager: false })
             .is_none());
         let id = registry
-            .register("https://aniliberty.top/image", "screenshot")
+            .register("https://aniliberty.top/image", Artwork::Still)
             .unwrap();
         assert_eq!(
             Some(id.clone()),
-            registry.register("https://aniliberty.top/image#x", "preview")
+            registry.register("https://aniliberty.top/image#x", Artwork::Still)
         );
         registry.flush().await?;
         assert!(cache.store.lock().unwrap().next()?.is_none());

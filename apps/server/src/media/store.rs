@@ -2,6 +2,9 @@ use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
+const BACKGROUND_RETRY_SECS: i64 = 3600;
+const REQUEST_RETRY_SECS: i64 = 3;
+
 pub(super) struct Store {
     db: Connection,
     budget: i64,
@@ -41,6 +44,16 @@ impl Store {
                  UPDATE usage SET bytes=bytes-length(old.data);
              END;",
         )?;
+        // Legacy imports queued every cover. Keep cached data and live requests
+        // (due=0). The next import will schedule eligible covers again.
+        if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 0 {
+            db.execute_batch(
+                "BEGIN IMMEDIATE;
+                 UPDATE jobs SET due=NULL WHERE due>0 AND hash IS NULL;
+                 PRAGMA user_version=1;
+                 COMMIT;",
+            )?;
+        }
         let mut store = Self { db, budget };
         store.trim()?;
         Ok(store)
@@ -74,14 +87,21 @@ impl Store {
         Ok(id)
     }
 
-    // Only one worker. Pending rows remain due until the write commits, even across a crash.
+    #[cfg(test)]
     pub fn next(&self) -> Result<Option<Job>> {
-        let mut rows = self.db.prepare(
+        self.next_excluding(&[])
+    }
+
+    // Keep jobs durable until commit. Only client requests (due=0) run in parallel.
+    pub fn next_excluding(&self, active: &[String]) -> Result<Option<Job>> {
+        let mut rows = self.db.prepare_cached(
             "SELECT id,url,width FROM jobs WHERE id=(
-                SELECT id FROM jobs WHERE due<=unixepoch() ORDER BY due LIMIT 1
+                SELECT id FROM jobs WHERE due<=CASE WHEN ?1 THEN unixepoch() ELSE 0 END
+                AND id NOT IN (SELECT value FROM json_each(?2))
+                ORDER BY due LIMIT 1
              ) AND due IS NOT NULL ORDER BY width",
         )?;
-        let mut rows = rows.query([])?;
+        let mut rows = rows.query(params![active.is_empty(), serde_json::to_string(active)?])?;
         let Some(row) = rows.next()? else {
             return Ok(None);
         };
@@ -98,8 +118,8 @@ impl Store {
 
     pub fn postpone(&self, id: &str) -> Result<()> {
         self.db.execute(
-            "UPDATE jobs SET due=unixepoch()+3600 WHERE id=?1 AND due IS NOT NULL",
-            [id],
+            "UPDATE jobs SET due=unixepoch()+?2 WHERE id=?1 AND due IS NOT NULL",
+            params![id, BACKGROUND_RETRY_SECS],
         )?;
         Ok(())
     }
@@ -158,9 +178,12 @@ impl Store {
             )
             .optional()?;
         if ready.is_none() {
+            // A visible image can retry within Artwork's retry window. Leave
+            // unrequested failures on the hourly schedule and coalesce polls.
             self.db.execute(
-                "UPDATE jobs SET due=0 WHERE id=?1 AND width=?2 AND (due IS NULL OR due<=unixepoch())",
-                params![id,width],
+                "UPDATE jobs SET due=0 WHERE id=?1 AND width=?2
+                 AND (due IS NULL OR due BETWEEN 1 AND unixepoch()+?3)",
+                params![id, width, BACKGROUND_RETRY_SECS - REQUEST_RETRY_SECS],
             )?;
         }
         Ok(ready)
@@ -197,6 +220,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_backfill_becomes_lazy_until_promoted_or_requested() -> Result<()> {
+        let path = tempfile::tempdir()?;
+        let file = path.path().join("queue.db");
+        let mut store = Store::open(&file, 100)?;
+        let url = "https://aniliberty.top/old";
+        let id = store.register(url, &[240, 480, 800])?;
+        store.save(&id, "cached", vec![(240, vec![1])])?;
+        store.resolve(&id, 480)?;
+        store.db.execute_batch("PRAGMA user_version=0;")?;
+        drop(store);
+
+        let mut store = Store::open(&file, 100)?;
+        assert_eq!(store.read("cached", 240)?, Some(vec![1]));
+        assert_eq!(store.next()?.unwrap().widths, [480]);
+        store.save(&id, "cached", vec![(480, vec![2])])?;
+        assert!(store.next()?.is_none());
+        store.register(url, &[240, 480, 800])?;
+        assert_eq!(store.next()?.unwrap().widths, [800]);
+        Ok(())
+    }
+
+    #[test]
     fn queue_survives_restart_and_merges_widths_without_resetting_backoff() -> Result<()> {
         let path = tempfile::tempdir()?;
         let file = path.path().join("queue.db");
@@ -218,6 +263,24 @@ mod tests {
     }
 
     #[test]
+    fn requested_poster_retries_before_background_backoff_expires() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"), 100)?;
+        let id = store.register("https://shikimori.io/poster.jpg", &[240, 480, 800])?;
+        store.postpone(&id)?;
+        assert!(store.resolve(&id, 480)?.is_none());
+        assert!(store.next()?.is_none());
+        store
+            .db
+            .execute("UPDATE jobs SET due=due-?1", [REQUEST_RETRY_SECS + 1])?;
+        assert!(store.next()?.is_none());
+        assert!(store.resolve(&id, 480)?.is_none());
+        let job = store.next()?.unwrap();
+        assert_eq!(job.id, id);
+        assert_eq!(job.widths, [240, 480, 800]);
+        Ok(())
+    }
+
+    #[test]
     fn client_demand_precedes_backfill_and_never_queues_unknown_urls() -> Result<()> {
         let mut store = Store::open(Path::new(":memory:"), 100)?;
         let poster = store.register("https://aniliberty.top/backlog", &[240, 480, 800])?;
@@ -231,6 +294,11 @@ mod tests {
         let next = store.next()?.unwrap();
         assert_eq!(next.id, id);
         assert_eq!(next.widths, [480]);
+        assert!(store.next_excluding(std::slice::from_ref(&id))?.is_none());
+        store.resolve(&poster, 480)?;
+        let other = store.next_excluding(&[id])?.unwrap();
+        assert_eq!(other.id, poster);
+        assert_eq!(other.widths, [240, 480, 800]);
         Ok(())
     }
 

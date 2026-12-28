@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
 
+use chrono::{Datelike, Utc};
 use serde_json::{json, Value};
 
 use super::{Result, ANI, KODIK};
+use crate::media::Artwork;
 
 fn text(v: &Value) -> Option<&str> {
     v.as_str().map(str::trim).filter(|s| !s.is_empty())
@@ -150,7 +152,31 @@ fn player(v: &Value) -> Value {
         .map(|path| json!({"origin_key":"kodik_player","path":path})))
 }
 
-fn resource(v: &Value, kind: &str, ani: bool) -> Option<String> {
+fn prefetch_artwork(year: &Value, ongoing: bool, ratings: &[Value]) -> bool {
+    const POPULAR_VOTES: u64 = 10_000;
+    let year = year.as_i64().or_else(|| text(year)?.parse().ok());
+    ongoing
+        || year == Some(i64::from(Utc::now().year()))
+        || ratings
+            .iter()
+            .any(|r| r["votes"].as_u64().unwrap_or_default() >= POPULAR_VOTES)
+}
+
+#[test]
+fn artwork_prefetch_is_selective() {
+    let old = json!(1999);
+    assert!(!prefetch_artwork(&old, false, &[json!({"votes":9999})]));
+    assert!(!prefetch_artwork(&Value::Null, false, &[]));
+    assert!(prefetch_artwork(&old, true, &[]));
+    assert!(prefetch_artwork(
+        &json!(Utc::now().year().to_string()),
+        false,
+        &[]
+    ));
+    assert!(prefetch_artwork(&old, false, &[json!({"votes":10000})]));
+}
+
+fn resource(v: &Value, kind: Artwork, ani: bool) -> Option<String> {
     let value = if v.is_object() {
         first(&[
             &v["optimized"]["preview"],
@@ -171,7 +197,7 @@ fn resource(v: &Value, kind: &str, ani: bool) -> Option<String> {
     crate::media::register(&url, kind)
 }
 
-fn images(v: &Value, kind: &str, ani: bool) -> Vec<String> {
+fn images(v: &Value, kind: Artwork, ani: bool) -> Vec<String> {
     v.as_array()
         .into_iter()
         .flatten()
@@ -208,8 +234,8 @@ fn kodik_seasons(v: &Value, material_available: bool) -> Vec<Value> {
             episodes.push(json!({"id":id(&ep["id"]).unwrap_or_else(|| format!("{s}/{e}")),
                 "label":e, "title":scalar(&ep["title"]), "date":first(&[&ep["aired_at"],&ep["released_at"]]),
                 "duration":scalar(&ep["duration"]), "available":available && !blocked && !restricted(ep) && !link.is_null(),
-                "player":link, "screenshots":images(&ep["screenshots"],"screenshot",false),
-                "preview":resource(&ep["preview"],"preview",false),
+                "player":link, "screenshots":images(&ep["screenshots"],Artwork::Still,false),
+                "preview":resource(&ep["preview"],Artwork::Still,false),
                 "opening":fields(&ep["opening"], &["start","stop","end"]), "ending":fields(&ep["ending"], &["start","stop","end"])
             }));
         }
@@ -233,6 +259,11 @@ fn kodik(v: &Value) -> Result<Value> {
         let score = m.get(format!("{kind}_rating"))?;
         (!score.is_null()).then(||json!({"source":kind,"score":scalar(score),"votes":([format!("{kind}_votes"),format!("{kind}_rating_votes"),format!("{kind}_rating_count")]).iter().find_map(|k|m[k].as_u64())}))
     }).collect();
+    let eager = prefetch_artwork(
+        &v["year"],
+        first(&[&m["anime_status"], &m["all_status"]]) == Some("ongoing"),
+        &ratings,
+    );
     let mut data = json!({
         "id":mid,"material_id":mid,"provider":KODIK,"shikimori_id":external_id(&v["shikimori_id"]),
         "kinopoisk_id":external_id(&v["kinopoisk_id"]),"imdb_id":scalar(&v["imdb_id"]),"mdl_id":external_id(&v["mdl_id"]),
@@ -246,8 +277,8 @@ fn kodik(v: &Value) -> Result<Value> {
         "next_episode":first(&[&m["next_episode_at"],&m["anime_next_episode_at"]]),"duration":scalar(&m["duration"]),"studios":strings(&[&m["anime_studios"]]),"countries":strings(&[&m["countries"]]),
         "age":fields(m,&["minimal_age","rating_mpaa","rating_mpaa_kinopoisk"]),"ratings":ratings,
         "franchise":strings(&[&m["franchise"],&m["franchises"]]),"related":relations(&m["related"]),
-        "episodes_count":scalar(&m["episodes_total"]),"episodes_aired":scalar(&m["episodes_aired"]),"poster":resource(m.get("anime_poster_url").filter(|p|p.is_string()).unwrap_or(&m["poster_url"]),"poster",false),
-        "screenshots":images(&v["screenshots"],"screenshot",false),"backdrops":images(&m["screenshots"],"background",false),
+        "episodes_count":scalar(&m["episodes_total"]),"episodes_aired":scalar(&m["episodes_aired"]),"poster":resource(m.get("anime_poster_url").filter(|p|p.is_string()).unwrap_or(&m["poster_url"]),Artwork::Poster { eager },false),
+        "screenshots":images(&v["screenshots"],Artwork::Still,false),"backdrops":images(&m["screenshots"],Artwork::Background { eager },false),
         "translation":fields(&v["translation"], &["id","title","type"]),"quality":scalar(&v["quality"]),"player":player(&v["link"]),
         "seasons":seasons,"available":available,"blocked_countries":strings(&[&v["blocked_countries"]]),"created_at":scalar(&v["created_at"])
     });
@@ -288,6 +319,7 @@ fn episode_count(v: &Value) -> usize {
 }
 
 fn ani(v: &Value) -> Result<Value> {
+    let eager = prefetch_artwork(&v["year"], v["is_ongoing"] == true, &[]);
     let mid = external_id(&v["id"]).ok_or("missing AniLibria release ID")?;
     let mut data = json!({
         "id":mid,"material_id":mid,"provider":ANI,"shikimori_id":external_id(&v["shikimori"]["id"]), "kinopoisk_id":external_id(&v["kinopoisk_id"]),"imdb_id":scalar(&v["imdb_id"]),
@@ -299,8 +331,8 @@ fn ani(v: &Value) -> Result<Value> {
         "status":v["is_ongoing"].as_bool().map(|b| if b {"Онгоинг"}else{"Завершён"}),
         "duration":scalar(&v["average_duration_of_episode"]),"age":fields(&v["age_rating"],&["value","label","description"]),
         "studios":strings(&[&v["studios"]]),"countries":strings(&[&v["countries"]]),"franchise":strings(&[&v["franchises"],&v["franchise"]]),"related":relations(&v["related"]),
-        "poster":resource(&v["poster"],"poster",true),"backdrops":images(&v["background_covers"],"background",true),
-        "latest_episode":fields(&v["latest_episode"],&["id","ordinal","name","aired_at","updated_at"]),"preview":resource(&v["latest_episode"]["preview"],"preview",true),"release_id":mid,
+        "poster":resource(&v["poster"],Artwork::Poster { eager },true),"backdrops":images(&v["background_covers"],Artwork::Background { eager },true),
+        "latest_episode":fields(&v["latest_episode"],&["id","ordinal","name","aired_at","updated_at"]),"preview":resource(&v["latest_episode"]["preview"],Artwork::Still,true),"release_id":mid,
         "available":!restricted(v),"blocked_countries":strings(&[&v["blocked_countries"]]),"updated_at":first(&[&v["updated_at"], &v["fresh_at"]])
     });
     if let Some(torrents) = v["torrents"].as_array() {
@@ -335,7 +367,7 @@ fn ani(v: &Value) -> Result<Value> {
             seasons.entry(s).or_default().push(json!({
                 "id":eid,"label":label(&ep["ordinal"]).or_else(||label(&ep["name"])),"title":scalar(&ep["name"]),
                 "date":first(&[&ep["aired_at"],&ep["created_at"],&ep["updated_at"]]),"duration":scalar(&ep["duration"]),"available":known_availability.then_some(playable),
-                "preview":resource(&ep["preview"],"preview",true),"opening":fields(&ep["opening"],&["start","stop","end"]),
+                "preview":resource(&ep["preview"],Artwork::Still,true),"opening":fields(&ep["opening"],&["start","stop","end"]),
                 "ending":fields(&ep["ending"],&["start","stop","end"]),"qualities":(["480","720","1080"]).into_iter().filter(|q|text(&ep[format!("hls_{q}")]).is_some()).collect::<Vec<_>>()
             }));
         }

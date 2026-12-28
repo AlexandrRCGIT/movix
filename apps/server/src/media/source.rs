@@ -10,7 +10,7 @@ use std::{io::Cursor, net::IpAddr, sync::Arc, time::Duration};
 const MAX_BYTES: usize = 12 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 20_000_000;
-pub(super) const HOSTS: &str = "i.kodikres.com,aniliberty.top,anilibria.top,anilibria.tv,shikimori.io,shikimori.one,shikimori.me,st.kp.yandex.net,avatars.mds.yandex.net";
+pub(super) const HOSTS: &str = "i.kodikres.com,cloud2.solodcdn.com,aniliberty.top,anilibria.top,anilibria.tv,shikimori.io,shikimori.one,shikimori.me,st.kp.yandex.net,avatars.mds.yandex.net";
 
 pub(super) fn allowed(url: &Url, hosts: &str) -> bool {
     url.scheme() == "https"
@@ -79,17 +79,36 @@ pub(super) fn client() -> Result<Client> {
         .build()?)
 }
 
+fn allowed_redirect(from: &Url, to: &Url, hosts: &str) -> bool {
+    if allowed(to, hosts) {
+        return true;
+    }
+    // Kodik's CDN selects a different edge for each screenshot.
+    from.domain() == Some("cloud2.solodcdn.com")
+        && allowed(from, hosts)
+        && to.domain().is_some_and(|host| {
+            host.split_once('.').is_some_and(|(edge, parent)| {
+                !edge.is_empty() && parent == "cloud2.solodcdn.com" && allowed(to, host)
+            })
+        })
+}
+
 pub(super) async fn download(client: &Client, hosts: &str, source: &str) -> Result<Vec<u8>> {
     let mut url = Url::parse(source)?;
+    ensure!(allowed(&url, hosts), "image host denied");
     for _ in 0..=3 {
-        ensure!(allowed(&url, hosts), "image host denied");
         let response = client.get(url.clone()).send().await?;
         if response.status().is_redirection() {
             let location = response
                 .headers()
                 .get(LOCATION)
                 .ok_or_else(|| anyhow::anyhow!("missing location"))?;
-            url = url.join(location.to_str()?)?;
+            let next = url.join(location.to_str()?)?;
+            ensure!(
+                allowed_redirect(&url, &next, hosts),
+                "image redirect denied"
+            );
+            url = next;
             continue;
         }
         return read_body(response).await;
@@ -157,6 +176,39 @@ pub(super) fn webp(image: &DynamicImage, width: u32) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kodik_screenshot_redirect_requires_the_exact_cdn_host() {
+        let start = Url::parse("https://i.kodikres.com/screenshots/seria/1/1.jpg").unwrap();
+        let target = start
+            .join("//cloud2.solodcdn.com/useruploads/thumb001.jpg")
+            .unwrap();
+        assert!(allowed(&target, HOSTS));
+        let edge = target
+            .join("//spider.cloud2.solodcdn.com/thumb.jpg")
+            .unwrap();
+        assert!(allowed_redirect(&target, &edge, HOSTS));
+        assert!(!allowed_redirect(&start, &edge, HOSTS));
+        assert!(!allowed_redirect(&target, &edge, "i.kodikres.com"));
+        for bad in [
+            "http://spider.cloud2.solodcdn.com/",
+            "//a.b.cloud2.solodcdn.com/",
+            "//spider.cloud2.solodcdn.com.example.org/",
+            "//spider.cloud2.solodcdn.com:8443/",
+            "//user@spider.cloud2.solodcdn.com/",
+        ] {
+            assert!(!allowed_redirect(
+                &target,
+                &target.join(bad).unwrap(),
+                HOSTS
+            ));
+        }
+        assert!(!allowed(&target, "i.kodikres.com"));
+        assert!(!allowed(
+            &start.join("//cloud2.solodcdn.com.example.org/x").unwrap(),
+            HOSTS
+        ));
+    }
 
     #[test]
     fn checks_redirect_destinations_like_the_original_url() {
