@@ -8,6 +8,7 @@
 |---|---|
 | Каталог и избранное | [1280×800](screens/catalog.png) · [960×640](screens/compact.png) · [Закладки](screens/favorites.png) |
 | Тайтл и серии | [Детальная карточка](screens/episode.png) |
+| Выбор озвучки | [Меню с поиском](screens/select.png) · [Один релиз](screens/single-release.png) |
 | Видео | [Панели поверх видео](screens/player.png) · [Автоскрытие](screens/video.png) |
 | Профиль и данные | [Вход](screens/profile.png) · [Настройки](screens/settings.png) |
 
