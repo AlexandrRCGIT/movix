@@ -1,0 +1,26 @@
+{
+  "next_page": null,
+  "results": [
+    {
+      "id": "serial-101", "type": "anime-serial", "title": "Северный сад", "other_title": "The Garden",
+      "shikimori_id": "901", "kinopoisk_id": "902", "imdb_id": "tt8000001", "year": 2024,
+      "updated_at": "2026-01-15T16:23:15Z", "link": "//player-a.example/serial/101/x/720p",
+      "translation": {"id": 11, "title": "Студия А", "type": "voice"}, "quality": "720p",
+      "material_data": {"anime_kind":"tv","episodes_total":12,"description":"Описание сада","anime_genres":["Драма"],"shikimori_rating":7.8,"shikimori_votes":35},
+      "seasons":{"1":{"link":"https://player-a.example/serial/101/y","episodes":{
+        "1":{"link":"https://player-a.example/seria/11/x?token=secret&episode=1","title":"Снег"},
+        "SP":{"link":"/seria/12/x","title":"Послесловие"}}}},
+      "blocked_seasons":{"1":["SP"]}
+    },
+    {
+      "id":"serial-102", "type":"anime-serial","title":"Северный сад","year":2024,"shikimori_id":"901",
+      "updated_at":"2026-01-15T19:23:15+03:00","translation":{"id":12,"title":"Группа Б","type":"subtitles"},
+      "link":"//player-a.example/serial/102/x", "seasons":{"1":{"episodes":{"2":"/seria/13/x"}}}
+    },
+    {
+      "id":"movie-103","type":"anime","title":"Северный сад","year":2024,"shikimori_id":"903",
+      "updated_at":"2026-01-14T13:00:00Z","link":"https://player-a.example/video/103/x",
+      "translation":{"id":11,"title":"Студия А","type":"voice"}
+    }
+  ]
+}
