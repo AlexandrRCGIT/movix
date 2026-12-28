@@ -1,0 +1,34 @@
+.profile-avatar {
+  position:relative; flex:none; display:grid; place-items:center; width:32px; height:32px;
+  color:#cee5ff; background:#243850; border-radius:50%; font-size:14px; font-weight:600;
+}
+.profile-avatar:hover { background:#35567c; }
+.profile-avatar span {
+  position:absolute; right:0; top:0; width:10px; height:10px; border-radius:50%;
+  border:2px solid #121216; background:#ffbe52;
+}
+.detail .profile-status .menu-trigger { height:41px; border-radius:99px; padding-inline:17px; font-size:14px; }
+.profile-panel { overflow-wrap:anywhere; font-size:13px; }
+.profile-panel h2 { font-size:16px; }
+.profile-panel label { font-weight:500; }
+.profile-panel input {
+  display:block; padding:9px 12px; width:100%; min-width:0; margin-top:5px;
+  background:#101013; border-radius:11px; font-size:14px;
+}
+.profile-panel [role=alert] { color:#ffb4ad; }
+.profile-button {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:8px 14px;
+  background:#ffffff10; border-radius:99px; font-size:13px; font-weight:550;
+}
+.profile-button:hover { background:#ffffff1a; }
+.profile-button.primary { background:#f5f5f7; color:#101013; }
+.profile-merge { background:#243348; border-radius:14px; padding:13px; }
+.profile-choice { text-align:left; background:#ffffff0b; border-radius:12px; padding:12px; }
+.profile-choice span { display:block; font-size:12px; color:var(--blue); margin-bottom:5px; }
+.profile-choice:hover { background:#ffffff15; }
+.movex :is(.profile-panel,.profile-history) button:disabled { opacity:.65; cursor:default; }
+.profile-history li { display:flex; flex-wrap:wrap; align-items:center; gap:16px; padding-block:14px; }
+.profile-title { display:flex; align-items:center; gap:16px; flex:1 1 270px; min-width:0; }
+.profile-history progress { display:block; overflow:hidden; width:min(270px,100%); height:4px; border-radius:8px; margin-top:10px; }
+.profile-history progress::-webkit-progress-bar { background:#ffffff1c; }
+.profile-history progress::-webkit-progress-value { background:var(--blue); }
