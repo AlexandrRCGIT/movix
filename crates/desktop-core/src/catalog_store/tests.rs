@@ -5,10 +5,7 @@ use std::fs;
 use tempfile::tempdir;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../../../crates/shared/fixtures/catalog.json"
-    ))
-    .unwrap()
+    serde_json::from_str(include_str!("../../../shared/fixtures/catalog.json")).unwrap()
 }
 
 fn package(

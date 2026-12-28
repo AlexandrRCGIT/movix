@@ -6,6 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libs
 COPY Cargo.toml Cargo.lock ./
 # Cargo resolves every workspace member, even when building just the server.
 COPY apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/
+COPY apps/native/Cargo.toml apps/native/
+RUN mkdir -p apps/native/src && touch apps/native/src/main.rs
 RUN mkdir -p apps/desktop/src-tauri/src && touch apps/desktop/src-tauri/src/lib.rs
 COPY crates ./crates
 COPY apps/server/Cargo.toml apps/server/

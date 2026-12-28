@@ -1,0 +1,265 @@
+use movex_desktop_core::{
+    catalog_sync,
+    providers::{anilibria::AniLibriaProvider, kodik, AnimeProvider},
+};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+pub fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+pub fn string(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+pub fn number(v: &Value) -> String {
+    v.as_u64()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| string(v).to_owned())
+}
+pub fn clock(t: f64) -> String {
+    let t = t.max(0.) as u64;
+    format!("{}:{:02}", t / 60, t % 60)
+}
+pub fn short(s: &str, n: usize) -> String {
+    if s.chars().count() > n {
+        format!(
+            "{}…",
+            s.chars()
+                .take(n.saturating_sub(1))
+                .collect::<String>()
+                .trim_end()
+        )
+    } else {
+        s.to_owned()
+    }
+}
+pub fn compact(t: &Value) -> Value {
+    let mut out = json!({});
+    for k in [
+        "id",
+        "provider",
+        "title_ru",
+        "title_en",
+        "year",
+        "season",
+        "status",
+        "episodes_count",
+        "genres",
+    ] {
+        out[k] = t[k].clone()
+    }
+    out
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Filters {
+    pub choices: [usize; 6],
+    pub genres: Vec<String>,
+}
+impl Filters {
+    pub fn request(&self, query: &str, offset: usize) -> Value {
+        let [status, source, era, length, rating, sort] = self.choices;
+        json!({"query":query.trim(),"weights":{},"offset":offset,"limit":24,
+            "filters":{"genres":self.genres,"source":source,"status":status,"era":era,"length":length,"rating":rating,"sort":sort}})
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct Episode {
+    pub label: String,
+    pub name: String,
+    pub season: String,
+    pub release: String,
+    pub id: String,
+    pub path: Option<String>,
+    pub provider: String,
+    pub voice: String,
+}
+impl Episode {
+    pub fn matches(&self, q: &str) -> bool {
+        let q = q.trim().to_lowercase();
+        let q = q
+            .trim_start_matches("серия ")
+            .trim_start_matches("episode ")
+            .trim_start_matches('#');
+        match q.parse::<u32>() {
+            Ok(n) => self.label.parse::<u32>() == Ok(n),
+            Err(_) => format!("{} {}", self.label, self.name)
+                .to_lowercase()
+                .contains(q),
+        }
+    }
+    pub fn resume(&self, record: &Value) -> f64 {
+        let mut p = &record[format!("episode:{}:{}", self.season, self.label)];
+        if p.is_null() {
+            p = &record["progress"];
+        }
+        if p["watched"] == true
+            || number(&p["episode"]) != self.label
+            || (!p["season"].is_null() && number(&p["season"]) != self.season)
+        {
+            0.
+        } else {
+            p["position_sec"].as_f64().unwrap_or_default()
+        }
+    }
+    pub fn patch(&self, pos: f64, duration: f64) -> Value {
+        let watched = duration > 0. && pos >= duration * 0.9;
+        let progress = json!({"provider":self.provider,"voice":self.voice,"release_id":self.release,
+            "episode_id":self.id,"season":self.season,"episode":self.label,"position_sec":pos,"duration_sec":duration,
+            "watched":watched,"updated_at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()});
+        let mut patch = json!({"progress":progress,"watched":watched});
+        if self.label.parse::<u32>().is_ok() && self.season.parse::<u32>().is_ok() {
+            patch[format!("episode:{}:{}", self.season, self.label)] = progress
+        }
+        patch
+    }
+}
+#[derive(Debug, Clone)]
+pub struct Track {
+    pub title: String,
+    pub episodes: Vec<Episode>,
+}
+pub fn tracks(detail: &Value) -> Vec<Track> {
+    let mut tracks = vec![];
+    for src in list(&detail["sources"])
+        .iter()
+        .filter(|s| s["available"] == true)
+    {
+        let provider = string(&src["provider"]);
+        if !matches!(provider, "anilibria" | "kodik") {
+            continue;
+        }
+        let release = number(&src["material_id"]);
+        let voice = if provider == "kodik" {
+            number(&src["translation"]["id"])
+        } else {
+            "anilibria".into()
+        };
+        let title = if provider == "kodik" {
+            format!("Kodik · {}", string(&src["translation"]["title"]))
+        } else {
+            format!("AniLibria · {}", string(&src["title_ru"]))
+        };
+        for season in list(&src["seasons"])
+            .iter()
+            .filter(|s| s["available"] == true)
+        {
+            let mut episodes = vec![];
+            for ep in list(&season["episodes"])
+                .iter()
+                .filter(|e| e["available"] == true)
+            {
+                let path = if provider == "kodik" {
+                    let path = string(&ep["player"]["path"]);
+                    if ep["player"]["origin_key"] != "kodik_player" || !valid_path(path) {
+                        continue;
+                    }
+                    Some(path.into())
+                } else {
+                    None
+                };
+                episodes.push(Episode {
+                    label: number(&ep["label"]),
+                    name: string(&ep["title"]).into(),
+                    season: number(&season["label"]),
+                    release: release.clone(),
+                    id: number(&ep["id"]),
+                    provider: provider.into(),
+                    voice: voice.clone(),
+                    path,
+                });
+            }
+            episodes.sort_by_key(|e| e.label.parse::<u32>().unwrap_or(u32::MAX));
+            if !episodes.is_empty() {
+                tracks.push(Track {
+                    title: title.clone(),
+                    episodes,
+                })
+            }
+        }
+    }
+    tracks
+}
+fn valid_path(path: &str) -> bool {
+    let raw = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ["/serial/", "/seria/", "/video/"].iter().any(|prefix| {
+        raw.strip_prefix(prefix)
+            .is_some_and(|s| !s.is_empty() && !s.starts_with('/'))
+    }) && !path.chars().any(|c| c <= ' ' || c == '\\')
+        && !raw.split('/').any(|p| matches!(p, "." | ".."))
+        && !["%2f", "%5c", "%2e", "%25"].iter().any(|v| raw.contains(v))
+}
+pub type Streams = Vec<(String, String)>;
+pub async fn resolve(root: PathBuf, server: String, ep: Episode) -> Result<Streams, String> {
+    let sources = if let Some(path) = ep.path {
+        let origin = catalog_sync::catalog_origin(root, server, false)
+            .await?
+            .ok_or("source")?;
+        let url = reqwest::Url::parse(&origin).map_err(|_| "source")?;
+        if url.scheme() != "https"
+            || url.origin().ascii_serialization() != origin
+            || !valid_path(&path)
+        {
+            return Err("source".into());
+        }
+        kodik::extract_m3u8_sources(&reqwest::Client::new(), &format!("{origin}{path}")).await?
+    } else {
+        AniLibriaProvider::new()
+            .get_stream_sources(&ep.release, ep.label.parse().unwrap_or(1), Some(&ep.id))
+            .await?
+    };
+    let result: Streams = sources
+        .into_iter()
+        .filter(|s| s.url.starts_with("https://") || s.url.starts_with("http://"))
+        .map(|s| (s.quality, s.url))
+        .collect();
+    if result.is_empty() {
+        Err("source".into())
+    } else {
+        Ok(result)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_episode() {
+        let episodes: Vec<_> = (1..=12)
+            .map(|i| Episode {
+                label: i.to_string(),
+                ..Episode::default()
+            })
+            .collect();
+        for q in ["7", "#7", "серия 07", "Episode 7"] {
+            assert_eq!(episodes.iter().position(|e| e.matches(q)), Some(6));
+        }
+        assert!(!episodes.iter().any(|e| e.matches("999")));
+    }
+    #[test]
+    fn position_is_scoped() {
+        let ep = Episode {
+            season: "1".into(),
+            label: "2".into(),
+            ..Episode::default()
+        };
+        let mut p = ep.patch(30., 100.);
+        p["progress"] = Value::Null;
+        assert_eq!(ep.resume(&p), 30.);
+        assert_eq!(ep.resume(&ep.patch(95., 100.)), 0.);
+    }
+    #[test]
+    fn no_foreign_player() {
+        for p in [
+            "//another.host",
+            "/video/%2e",
+            "/serial/../foo",
+            "/video/\\a",
+        ] {
+            assert!(!valid_path(p))
+        }
+    }
+}

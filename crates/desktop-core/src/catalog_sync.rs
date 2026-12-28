@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::Manager;
+
 use tokio::{io::AsyncWriteExt, sync::Mutex as AsyncMutex, task::spawn_blocking};
 
 type Result<T> = std::result::Result<T, String>;
@@ -26,7 +26,7 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
-pub(crate) fn address(raw: &str) -> Result<String> {
+pub fn address(raw: &str) -> Result<String> {
     let url = Url::parse(raw.trim()).map_err(|_| "invalid")?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.has_host()
@@ -71,14 +71,14 @@ struct Player {
 
 #[derive(Default, Clone, Serialize)]
 pub struct Status {
-    dataset_id: Option<String>,
-    revision: Option<u64>,
-    checked_at: Option<i64>,
-    applied_at: Option<i64>,
-    size_bytes: u64,
-    phase: &'static str,
-    progress: Option<u8>,
-    error: Option<String>,
+    pub dataset_id: Option<String>,
+    pub revision: Option<u64>,
+    pub checked_at: Option<i64>,
+    pub applied_at: Option<i64>,
+    pub size_bytes: u64,
+    pub phase: &'static str,
+    pub progress: Option<u8>,
+    pub error: Option<String>,
 }
 
 struct Session {
@@ -416,14 +416,10 @@ impl Session {
     }
 }
 
-async fn session(app: tauri::AppHandle, server_url: String) -> Result<Arc<Session>> {
+async fn session(root_dir: PathBuf, server_url: String) -> Result<Arc<Session>> {
     static SESSIONS: OnceLock<Mutex<HashMap<String, Arc<Session>>>> = OnceLock::new();
     let server = address(&server_url)?;
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "storage")?
-        .join("catalog");
+    let dir = root_dir.join("catalog");
     spawn_blocking(move || {
         let mut sessions = SESSIONS.get_or_init(Default::default).lock().unwrap();
         if let Some(session) = sessions.get(&server) {
@@ -437,63 +433,49 @@ async fn session(app: tauri::AppHandle, server_url: String) -> Result<Arc<Sessio
     .map_err(|_| "storage")?
 }
 
-#[tauri::command]
-pub async fn catalog_sync(
-    app: tauri::AppHandle,
-    server_url: String,
-    mode: String,
-) -> Result<Status> {
+pub async fn catalog_sync(root_dir: PathBuf, server_url: String, mode: String) -> Result<Status> {
     if !matches!(mode.as_str(), "auto" | "refresh" | "restore") {
         return Err("invalid".into());
     }
-    session(app, server_url).await?.sync(&mode).await
+    session(root_dir, server_url).await?.sync(&mode).await
 }
 
-#[tauri::command]
-pub async fn catalog_status(app: tauri::AppHandle, server_url: String) -> Result<Status> {
-    Ok(session(app, server_url).await?.status())
+pub async fn catalog_status(root_dir: PathBuf, server_url: String) -> Result<Status> {
+    Ok(session(root_dir, server_url).await?.status())
 }
 
-#[tauri::command]
 pub async fn catalog_origin(
-    app: tauri::AppHandle,
+    root_dir: PathBuf,
     server_url: String,
     refresh: bool,
 ) -> Result<Option<String>> {
-    let s = session(app, server_url).await?;
+    let s = session(root_dir, server_url).await?;
     if refresh {
         let _ = s.refresh_origin().await;
     }
     Ok(s.origin())
 }
 
-#[tauri::command]
-pub async fn catalog_page(
-    app: tauri::AppHandle,
-    server_url: String,
-    request: Value,
-) -> Result<Value> {
-    let s = session(app, server_url).await?;
+pub async fn catalog_page(root_dir: PathBuf, server_url: String, request: Value) -> Result<Value> {
+    let s = session(root_dir, server_url).await?;
     spawn_blocking(move || catalog_store::page(&s.dir, &s.server, request))
         .await
         .map_err(|_| "storage")?
 }
 
-#[tauri::command]
-pub async fn catalog_title(app: tauri::AppHandle, server_url: String, id: String) -> Result<Value> {
-    let s = session(app, server_url).await?;
+pub async fn catalog_title(root_dir: PathBuf, server_url: String, id: String) -> Result<Value> {
+    let s = session(root_dir, server_url).await?;
     spawn_blocking(move || catalog_store::title(&s.dir, &id))
         .await
         .map_err(|_| "storage")?
 }
 
-#[tauri::command]
 pub async fn catalog_resolve(
-    app: tauri::AppHandle,
+    root_dir: PathBuf,
     server_url: String,
     ids: Vec<String>,
 ) -> Result<Value> {
-    let s = session(app, server_url).await?;
+    let s = session(root_dir, server_url).await?;
     spawn_blocking(move || catalog_store::resolve(&s.dir, &s.server, ids))
         .await
         .map_err(|_| "storage")?

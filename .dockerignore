@@ -10,3 +10,4 @@
 **/.env*
 **/.movex
 **/target
+!apps/native/Cargo.toml

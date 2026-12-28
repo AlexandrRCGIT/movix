@@ -2,7 +2,8 @@ mod events;
 mod session;
 use libloading::Library;
 use serde::Serialize;
-use session::{Phase, Session};
+pub use session::Phase;
+use session::Session;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
 use std::sync::{Arc, Mutex};
@@ -12,7 +13,7 @@ fn enabled(key: &str) -> bool {
 }
 
 // Both WebView commands and the mpv worker append to this stream.
-pub(crate) fn write_trace(line: serde_json::Value) {
+pub fn write_trace(line: serde_json::Value) {
     use std::io::Write;
     static LOCK: Mutex<()> = Mutex::new(());
     let Ok(_lock) = LOCK.lock() else { return };
@@ -816,3 +817,5 @@ impl PlayerController {
             .unwrap_or_default()
     }
 }
+
+mod surface;

@@ -1,13 +1,5 @@
-mod accounts;
-mod catalog_store;
-mod catalog_sync;
-mod image_cache;
-mod library_store;
-mod player;
-mod providers;
-mod torrent;
-
 use image_cache::{decode_query_url, ImageCache, ImageCacheStats, DEFAULT_CACHE_LIMIT_BYTES};
+use movex_desktop_core::{accounts, catalog_sync, image_cache, player, providers, torrent};
 use movex_shared::{Episode, SearchFilter, StreamSource, TitleDetails, TitleSummary};
 use player::{PlayerController, PlayerStateDto};
 use providers::{
@@ -738,13 +730,13 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
-            accounts::profile,
-            catalog_sync::catalog_status,
-            catalog_sync::catalog_sync,
-            catalog_sync::catalog_origin,
-            catalog_sync::catalog_title,
-            catalog_sync::catalog_page,
-            catalog_sync::catalog_resolve,
+            profile,
+            catalog_status,
+            catalog_sync,
+            catalog_origin,
+            catalog_title,
+            catalog_page,
+            catalog_resolve,
             search_anime,
             discovery_page,
             title_bundle,
@@ -829,4 +821,96 @@ fn dirs_cache_fallback() -> std::path::PathBuf {
             .join("images");
     }
     std::env::temp_dir().join("movex-image-cache")
+}
+
+#[tauri::command]
+async fn profile(
+    app: tauri::AppHandle,
+    server_url: String,
+    expected: String,
+    action: accounts::Action,
+) -> Result<serde_json::Value, String> {
+    accounts::profile(
+        app.path().app_data_dir().map_err(|_| "storage")?,
+        server_url,
+        expected,
+        action,
+    )
+    .await
+}
+#[tauri::command]
+async fn catalog_sync(
+    app: tauri::AppHandle,
+    server_url: String,
+    mode: String,
+) -> Result<catalog_sync::Status, String> {
+    catalog_sync::catalog_sync(
+        app.path().app_data_dir().map_err(|_| "storage")?,
+        server_url,
+        mode,
+    )
+    .await
+}
+#[tauri::command]
+async fn catalog_status(
+    app: tauri::AppHandle,
+    server_url: String,
+) -> Result<catalog_sync::Status, String> {
+    catalog_sync::catalog_status(
+        app.path().app_data_dir().map_err(|_| "storage")?,
+        server_url,
+    )
+    .await
+}
+#[tauri::command]
+async fn catalog_origin(
+    app: tauri::AppHandle,
+    server_url: String,
+    refresh: bool,
+) -> Result<Option<String>, String> {
+    catalog_sync::catalog_origin(
+        app.path().app_data_dir().map_err(|_| "storage")?,
+        server_url,
+        refresh,
+    )
+    .await
+}
+#[tauri::command]
+async fn catalog_page(
+    app: tauri::AppHandle,
+    server_url: String,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    catalog_sync::catalog_page(
+        app.path().app_data_dir().map_err(|_| "storage")?,
+        server_url,
+        request,
+    )
+    .await
+}
+#[tauri::command]
+async fn catalog_title(
+    app: tauri::AppHandle,
+    server_url: String,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    catalog_sync::catalog_title(
+        app.path().app_data_dir().map_err(|_| "storage")?,
+        server_url,
+        id,
+    )
+    .await
+}
+#[tauri::command]
+async fn catalog_resolve(
+    app: tauri::AppHandle,
+    server_url: String,
+    ids: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    catalog_sync::catalog_resolve(
+        app.path().app_data_dir().map_err(|_| "storage")?,
+        server_url,
+        ids,
+    )
+    .await
 }

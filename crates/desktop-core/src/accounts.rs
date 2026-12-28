@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
-use tauri::Manager;
+
 use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
 
 type Result<T> = std::result::Result<T, String>;
@@ -317,14 +317,10 @@ impl Account {
     }
 }
 
-async fn account(app: tauri::AppHandle, raw: String) -> Result<Arc<Account>> {
+async fn account(root_dir: PathBuf, raw: String) -> Result<Arc<Account>> {
     static ACCOUNTS: OnceLock<Mutex<HashMap<String, Arc<Account>>>> = OnceLock::new();
     let server = address(&raw)?;
-    let root = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "storage")?
-        .join("profiles");
+    let root = root_dir.join("profiles");
     spawn_blocking(move || {
         let mut map = ACCOUNTS.get_or_init(Default::default).lock().unwrap();
         if let Some(a) = map.get(&server) {
@@ -442,14 +438,13 @@ impl Account {
     }
 }
 
-#[tauri::command]
 pub async fn profile(
-    app: tauri::AppHandle,
+    root_dir: PathBuf,
     server_url: String,
     expected: String,
     action: Action,
 ) -> Result<Value> {
-    account(app, server_url)
+    account(root_dir, server_url)
         .await?
         .execute(expected, action)
         .await
