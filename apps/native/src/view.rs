@@ -494,9 +494,16 @@ impl App {
         )
         .padding(8)
         .width(Fill)
-        .style(|_, s| style(Color::TRANSPARENT, FG, s))
+        .style(|_, status| button::Style {
+            text_color: match status {
+                button::Status::Hovered => color!(0xa7d3ff),
+                button::Status::Pressed => BLUE,
+                _ => FG,
+            },
+            ..button::Style::default()
+        })
         .on_press(Msg::Open(t.clone(), false))]
-        .spacing(14)
+        .spacing(if hero { 16 } else { 14 })
         .align_y(Center);
         if !p.is_null() {
             line = line.push(action(
@@ -521,7 +528,11 @@ impl App {
             ))
         }
         container(line)
-            .padding(if hero { 20 } else { 10 })
+            .padding(if hero {
+                iced::Padding::from(12).right(20)
+            } else {
+                iced::Padding::from(10)
+            })
             .style(move |_| panel(if hero { PANEL } else { SIDE }, 12.))
             .into()
     }
