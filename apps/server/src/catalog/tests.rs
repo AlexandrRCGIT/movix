@@ -208,3 +208,135 @@ fn reads_only_opaque_cursor() {
     );
     assert!(next_cursor(&json!({"next_page":"https://example.org/list?token=private"})).is_err());
 }
+
+fn synthetic(
+    id: &str,
+    title: &str,
+    shiki: Option<&str>,
+    kp: Option<&str>,
+    year: i64,
+    format: &str,
+) -> Value {
+    json!({"id":id,"provider":if id.starts_with("serial") {KODIK} else {ANI},"shikimori_id":shiki,"kinopoisk_id":kp,
+        "year":year,"title_ru":title,"format":format,"genres":[],"available":true})
+}
+
+#[test]
+fn separates_remakes_and_conflicting_ids_and_preserves_reviewed_links() {
+    let a = synthetic("12", "Название", Some("42"), None, 2016, "TV");
+    let mut other = a.clone();
+    other["id"] = json!("13");
+    other["year"] = json!(2017);
+    let mut k1 = a.clone();
+    k1["provider"] = json!(KODIK);
+    k1["id"] = json!("serial-1");
+    let mut k2 = k1.clone();
+    k2["id"] = json!("serial-2");
+    k2["year"] = json!(2017);
+    k2["shikimori_id"] = json!("43");
+    let mut remake = k1.clone();
+    remake["id"] = json!("serial-3");
+    remake["shikimori_id"] = json!("44");
+    let reviewed = synthetic("8753", "Название", Some("42"), None, 2016, "TV");
+    let grouped = super::identity::groups(vec![a, other, k1, k2, remake, reviewed]);
+    assert_eq!(grouped.len(), 4);
+    assert_eq!(grouped["s:43"].len(), 2);
+    assert_eq!(grouped["s:43"][0]["shikimori_id"], "43");
+    assert!(grouped.contains_key("anilibria:8753"));
+}
+
+#[test]
+fn missing_ids_require_compatible_year_format_and_season_or_explicit_kinopoisk() {
+    let mut a = synthetic("12", "Название", None, None, 2020, "TV");
+    a["season"] = json!("Winter");
+    let movie = synthetic("serial-1", "Название", Some("43"), None, 2020, "MOVIE");
+    let mut tv = synthetic("serial-2", "Название", Some("42"), None, 2020, "TV");
+    tv["season"] = json!("Summer");
+    let k1 = synthetic("serial-3", "Другое", None, Some("55"), 2019, "TV");
+    let k2 = synthetic("serial-4", "Вариант", None, Some("55"), 2019, "TV");
+    let grouped = super::identity::groups(vec![a, movie, tv, k1, k2]);
+    assert_eq!(grouped.len(), 4);
+    assert_eq!(grouped["k:55"].len(), 2);
+    assert_eq!(grouped["s:42"].len(), 1);
+}
+
+#[tokio::test]
+async fn exposes_both_ids_when_preexisting_groups_merge() {
+    let db = db().await;
+    let mut ani_row = ani();
+    ani_row["shikimori"] = Value::Null;
+    ani_row["name"]["main"] = json!("Другой релиз");
+    ani_import(&db, ani_row, 1).await;
+    kodik_import(&db, kodik(), 2).await;
+    let separate = object_rows(&db, 2).await;
+    let early = &separate.iter().find(|t| t["id"] == "701").unwrap()["title_id"];
+    let later = &separate
+        .iter()
+        .find(|t| t["shikimori_id"] == "901")
+        .unwrap()["title_id"];
+    ani_import(&db, ani(), 3).await;
+    let merged = object_rows(&db, 3).await;
+    let title = merged.iter().find(|t| &t["title_id"] == early).unwrap();
+    assert!(title["legacy_ids"].as_array().unwrap().contains(later));
+    assert!(!merged.iter().any(|t| &t["title_id"] == later));
+}
+
+#[tokio::test]
+async fn expired_initial_cursor_restarts_full_and_warm_database_preserves_schedule() {
+    let db = db().await;
+    let mut page = kodik();
+    page["next_page"] = json!("https://example.test/?next=oldcursor");
+    kodik_import(&db, page, 1).await;
+    storage::postpone(&db, KODIK, true, 0).await.unwrap();
+    let restarted = begin_pass(&db, KODIK, 2).await.unwrap();
+    assert!(restarted.full && restarted.cursor.is_empty() && restarted.watermark.is_none());
+    kodik_import(&db, kodik(), 3).await;
+    let due = sqlx::query_scalar::<_, i64>("SELECT due FROM collector_state WHERE source='kodik'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!((423..=783).contains(&due));
+    storage::initialize(&db).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT due FROM collector_state WHERE source='kodik'")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        due
+    );
+    assert_eq!(object_rows(&db, 1).await.len(), 2);
+}
+
+#[tokio::test]
+async fn provider_backoff_includes_pending_detail_queue() {
+    let db = db().await;
+    ani_import(&db, ani(), 1).await;
+    sqlx::query("UPDATE collector_material SET detail_due=1 WHERE source='anilibria'")
+        .execute(&db)
+        .await
+        .unwrap();
+    storage::postpone(&db, ANI, false, 1200).await.unwrap();
+    let (due,details)=sqlx::query_as::<_,(i64,i64)>("SELECT due,detail_due FROM collector_state JOIN collector_material USING(source) WHERE source='anilibria'").fetch_one(&db).await.unwrap();
+    assert_eq!(details, due);
+    assert!(due >= Utc::now().timestamp() + 1199);
+}
+
+#[tokio::test]
+async fn completeness_report_matches_fixture_materials_and_episodes() {
+    let db = db().await;
+    kodik_import(&db, kodik(), 1).await;
+    ani_import(&db, ani(), 2).await;
+    let counts = sqlx::query_as::<_, (String, i64, i64, i64, i64, i64, i64, i64)>(include_str!(
+        "report.sql"
+    ))
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        counts,
+        vec![
+            ("anilibria".into(), 1, 0, 2, 2, 1, 0, 0),
+            ("kodik".into(), 3, 2, 3, 2, 3, 2, 0)
+        ]
+    );
+}

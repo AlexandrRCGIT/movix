@@ -36,11 +36,11 @@ fn key(row: &Value, field: &str, prefix: &str) -> Option<String> {
     row[field].as_str().map(|s| format!("{prefix}:{s}"))
 }
 
-fn groups(mut rows: Vec<Value>) -> BTreeMap<String, Vec<Value>> {
+pub(super) fn groups(mut rows: Vec<Value>) -> BTreeMap<String, Vec<Value>> {
     let links: BTreeMap<String, Option<String>> =
         serde_json::from_str(include_str!("../catalog-links.json")).expect("catalog links");
     let mut kp_shiki: HashMap<String, BTreeSet<String>> = HashMap::new();
-    let mut name_index: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut name_index: HashMap<String, BTreeSet<(String, Option<String>)>> = HashMap::new();
     let mut kodik_versions: HashMap<String, BTreeSet<(String, String)>> = HashMap::new();
     for row in &mut rows {
         if row["provider"] == ANI {
@@ -81,19 +81,22 @@ fn groups(mut rows: Vec<Value>) -> BTreeMap<String, Vec<Value>> {
         if row["provider"] == KODIK {
             if let Some(primary) = &primary {
                 for name in names(row) {
-                    name_index.entry(name).or_default().insert(primary.clone());
+                    name_index.entry(name).or_default().insert((
+                        primary.clone(),
+                        row["season"].as_str().map(str::to_lowercase),
+                    ));
                 }
             }
         }
         strong.push(primary);
     }
     let mut result = BTreeMap::new();
-    for (row, primary) in rows.into_iter().zip(strong) {
+    for (mut row, primary) in rows.into_iter().zip(strong) {
         let reviewed_separate = row["provider"] == ANI
             && links
                 .get(row["id"].as_str().unwrap())
                 .is_some_and(Option::is_none);
-        let id = primary
+        let id = (if reviewed_separate { None } else { primary })
             .or_else(|| {
                 if reviewed_separate || row["provider"] != ANI {
                     return None;
@@ -102,11 +105,18 @@ fn groups(mut rows: Vec<Value>) -> BTreeMap<String, Vec<Value>> {
                     .iter()
                     .filter_map(|n| name_index.get(n))
                     .flatten()
-                    .cloned()
+                    .filter(|(_, season)| {
+                        season
+                            .as_deref()
+                            .zip(row["season"].as_str())
+                            .is_none_or(|(a, b)| a == b.to_lowercase())
+                    })
+                    .map(|(id, _)| id.clone())
                     .collect();
                 (candidates.len() == 1).then(|| candidates.into_iter().next().unwrap())
             })
             .unwrap_or_else(|| material_key(&row));
+        row["shikimori_id"] = json!(id.strip_prefix("s:"));
         result.entry(id).or_insert_with(Vec::new).push(row);
     }
     result
