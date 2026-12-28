@@ -131,7 +131,7 @@ pub fn tracks(detail: &Value) -> Vec<Track> {
         }
         let release = number(&src["material_id"]);
         let voice = if provider == "kodik" {
-            number(&src["translation"]["id"])
+            release.clone()
         } else {
             "anilibria".into()
         };
@@ -140,6 +140,27 @@ pub fn tracks(detail: &Value) -> Vec<Track> {
         } else {
             format!("AniLibria · {}", string(&src["title_ru"]))
         };
+        let film = string(&src["player"]["path"]);
+        if provider == "kodik"
+            && list(&src["seasons"]).is_empty()
+            && src["player"]["origin_key"] == "kodik_player"
+            && film.starts_with("/video/")
+            && valid_path(film)
+        {
+            tracks.push(Track {
+                title: title.clone(),
+                episodes: vec![Episode {
+                    label: "1".into(),
+                    season: "1".into(),
+                    release: release.clone(),
+                    id: release.clone(),
+                    path: Some(film.into()),
+                    provider: provider.into(),
+                    voice: voice.clone(),
+                    ..Episode::default()
+                }],
+            });
+        }
         for season in list(&src["seasons"])
             .iter()
             .filter(|s| s["available"] == true)

@@ -1,0 +1,29 @@
+name: Native desktop
+on:
+  push:
+    branches: [disign-reborn]
+    paths:
+      - 'apps/native/**'
+      - 'crates/**'
+      - 'Cargo.*'
+      - '.github/workflows/native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal
+      - name: Reject browser runtimes
+        shell: pwsh
+        run: |
+          $tree = cargo +stable tree -p movex-native --locked --prefix none
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($tree -match '^(tauri|wry|webview2-com|webkit2gtk|cef) ') { throw "Browser runtime in native dependency graph" }
+      - run: cargo +stable test --locked -p movex-native -p movex-desktop-core
+      - run: cargo +stable build --locked -p movex-native

@@ -23,11 +23,19 @@ use std::{
 };
 use video::{Control, Video};
 
+fn initial_size() -> Size {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("MOVEX_COMPACT").is_some() {
+        return Size::new(960., 640.);
+    }
+    Size::new(1280., 800.)
+}
 fn main() -> iced::Result {
     iced::application(App::new, App::update, App::view)
         .title("AnimeView")
+        .default_font(view::FACE)
         .window(window::Settings {
-            size: Size::new(1280., 800.),
+            size: initial_size(),
             min_size: Some(Size::new(960., 640.)),
             icon: window::icon::from_file_data(
                 include_bytes!("../../desktop/src-tauri/icons/128x128.png"),
@@ -58,6 +66,7 @@ enum Msg {
     Language,
     Search(String),
     Layout,
+    Slide(usize),
     Filters,
     Filter(usize, usize),
     Genre(String),
@@ -111,6 +120,7 @@ struct App {
     en: bool,
     width: f32,
     queries: [String; 3],
+    slide: usize,
     list_mode: bool,
     filters: Filters,
     expanded: bool,
@@ -166,8 +176,9 @@ impl App {
             root,
             server,
             page: Page::Catalog,
-            width: 1280.,
+            width: initial_size().width,
             queries: Default::default(),
+            slide: 0,
             list_mode: false,
             filters: Filters::default(),
             expanded: false,
@@ -309,7 +320,12 @@ impl App {
             .titles
             .iter()
             .map(|t| string(&t["poster_url"]))
-            .chain([string(&self.selected["poster_url"])]);
+            .chain([string(&self.selected["poster_url"])])
+            .chain(
+                list(&self.meta["featured"])
+                    .iter()
+                    .map(|t| string(&t["backdrop"])),
+            );
         for url in urls.filter(|s| !s.is_empty()) {
             if self.images.contains_key(url)
                 || !url.starts_with(&format!("{}/api/v1/media/", self.server))
@@ -428,6 +444,7 @@ impl App {
                     return self.refresh(true);
                 }
             }
+            Msg::Slide(index) => self.slide = index,
             Msg::Layout => self.list_mode = !self.list_mode,
             Msg::Filters => self.expanded = !self.expanded,
             Msg::Filter(i, v) => {
@@ -462,8 +479,16 @@ impl App {
                     Ok(mut v) => {
                         if offset == 0 {
                             self.titles.clear();
-                            self.images
-                                .retain(|k, _| self.selected["poster_url"] == k.as_str())
+                            self.images.retain(|k, h| {
+                                h.is_some()
+                                    && (self.selected["poster_url"] == k.as_str()
+                                        || list(&v["titles"])
+                                            .iter()
+                                            .any(|t| t["poster_url"] == k.as_str())
+                                        || list(&v["featured"])
+                                            .iter()
+                                            .any(|t| t["backdrop"] == k.as_str()))
+                            })
                         }
                         self.titles.extend(list(&v["titles"]).iter().cloned());
                         v["titles"] = Value::Null;

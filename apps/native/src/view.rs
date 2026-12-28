@@ -9,6 +9,11 @@ use iced::{
     Color, ContentFit, Element, Fill, Font, Theme,
 };
 type Ui<'a> = Element<'a, Msg>;
+pub const FACE: Font = Font::with_name(if cfg!(target_os = "macos") {
+    "Helvetica Neue"
+} else {
+    "Segoe UI"
+});
 const BG: Color = color!(0x0e1016);
 const SIDE: Color = color!(0x151821);
 const PANEL: Color = color!(0x202532);
@@ -39,7 +44,7 @@ fn bold<'a>(s: impl Into<String>, size: u32) -> text::Text<'a> {
     text(s.into())
         .font(Font {
             weight: font::Weight::Bold,
-            ..Font::DEFAULT
+            ..FACE
         })
         .size(size)
         .wrapping(text::Wrapping::WordOrGlyph)
@@ -115,7 +120,7 @@ impl App {
             .as_str()
             .unwrap_or(self.tr("Гость", "Guest"));
         container(column![
-            row![image(self.logo.clone()).width(36).height(36),bold("AnimeView",20)].align_y(Center).spacing(9),
+            row![image(self.logo.clone()).width(36).height(36).border_radius(18),bold("AnimeView",20)].align_y(Center).spacing(9),
             space().height(28),
             self.nav(Catalog,"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"),
             self.nav(Favorites,"M6 3h12v18l-6-4-6 4z"),
@@ -206,6 +211,12 @@ impl App {
                     text_input(prompt, self.query())
                         .id("search")
                         .width(300)
+                        .style(|theme, status| {
+                            let mut field = text_input::default(theme, status);
+                            field.border.radius = iced::border::Radius::from(10);
+                            field.background = SIDE.into();
+                            field
+                        })
                         .size(15)
                         .padding(11)
                         .on_input(Msg::Search),
@@ -447,6 +458,88 @@ impl App {
         }
         line.into()
     }
+    fn feature(&self) -> Option<Ui<'_>> {
+        let loaded: Vec<_> = list(&self.meta["featured"])
+            .iter()
+            .filter_map(|t| {
+                self.images
+                    .get(string(&t["backdrop"]))?
+                    .as_ref()
+                    .map(|h| (t, h))
+            })
+            .collect();
+        if loaded.is_empty() {
+            return None;
+        }
+        let at = self.slide % loaded.len();
+        let (t, h) = loaded[at];
+        let height = if self.width < 1100. { 198. } else { 238. };
+        let title = short(self.name(t), if self.width < 1100. { 34 } else { 50 });
+        let genres = list(&t["genres"])
+            .iter()
+            .take(2)
+            .map(string)
+            .collect::<Vec<_>>()
+            .join("   /   ");
+        let mut footer = row![
+            action(
+                self.tr("Подробнее  ›", "Details  ›"),
+                Msg::Open(t.clone(), false),
+                true
+            ),
+            space().width(Fill)
+        ]
+        .align_y(Center)
+        .spacing(6);
+        if loaded.len() > 1 {
+            footer = footer
+                .push(action(
+                    "‹",
+                    Msg::Slide((at + loaded.len() - 1) % loaded.len()),
+                    false,
+                ))
+                .push(action("›", Msg::Slide((at + 1) % loaded.len()), false))
+        }
+        let copy = column![
+            text(self.tr("Недавно обновлено", "Recently updated"))
+                .size(14)
+                .color(ACCENT),
+            container(bold(title, if self.width < 1100. { 23 } else { 28 }))
+                .width(((self.width - 280.) * 0.53).min(640.))
+                .height(if self.width < 1100. { 60 } else { 74 })
+                .clip(true),
+            note(format!("{}    {}", number(&t["year"]), genres)),
+            space().height(Fill),
+            footer
+        ]
+        .spacing(6);
+        let shade = iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2)
+            .add_stop(0., color!(0x192338))
+            .add_stop(0.32, color!(0x192338, 0.97))
+            .add_stop(0.56, color!(0x192338, 0.72))
+            .add_stop(0.85, color!(0x192338, 0.04));
+        Some(
+            iced::widget::stack![
+                image(h.clone())
+                    .content_fit(ContentFit::Cover)
+                    .border_radius(14)
+                    .width(Fill)
+                    .height(height),
+                container(copy)
+                    .width(Fill)
+                    .height(height)
+                    .padding(if self.width < 1100. { 16 } else { 24 })
+                    .style(move |_| container::Style {
+                        background: Some(shade.into()),
+                        border: iced::border::rounded(14),
+                        ..Default::default()
+                    })
+            ]
+            .height(height)
+            .width(Fill)
+            .into(),
+        )
+    }
     fn catalog(&self) -> Ui<'_> {
         let mut body = column![].spacing(20);
         if self.syncing || self.status.error.is_some() {
@@ -459,6 +552,10 @@ impl App {
                 .find(|r| !r["progress"].is_null() && r["progress"]["watched"] != true)
             {
                 body = body.push(self.personal(r, true, true))
+            } else if self.filters.choices == [0; 6] && self.filters.genres.is_empty() {
+                if let Some(feature) = self.feature() {
+                    body = body.push(feature)
+                }
             }
         }
         if self.status.revision.is_none() {
@@ -475,6 +572,9 @@ impl App {
         .enumerate()
         {
             tools = tools.push(action(*s, Msg::Filter(0, i), self.filters.choices[0] == i))
+        }
+        if total > 0 {
+            tools = tools.push(note(format!("  {total}")))
         }
         tools = tools
             .push(space().width(Fill))
@@ -506,15 +606,6 @@ impl App {
                     Msg::Reset,
                     false,
                 ))
-        } else {
-            body = body.push(note(format!(
-                "{}   ·   {total}",
-                if !self.query().is_empty() {
-                    self.tr("Результаты", "Results")
-                } else {
-                    self.tr("Тайтлы", "Titles")
-                }
-            )))
         }
         let width = self.width - 282.;
         let columns = (width / 184.).floor().max(3.) as usize;
