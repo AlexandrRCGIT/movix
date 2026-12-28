@@ -31,6 +31,7 @@ services:
       MOVEX_ENV: ${MOVEX_ENV:-local}
       MOVEX_CORS_ORIGINS: ${MOVEX_CORS_ORIGINS:-}
       MOVEX_PUBLIC_BASE: ${MOVEX_PUBLIC_BASE:-http://localhost:${SERVER_PORT:-8080}}
+      MOVEX_CATALOG_RESTORE_ID: ${MOVEX_CATALOG_RESTORE_ID:-}
       MOVEX_CATALOG_DIR: /app/.movex
       MOVEX_IMAGE_HOSTS: ${MOVEX_IMAGE_HOSTS:-aniliberty.top,anilibria.top,anilibria.tv,shikimori.io,shikimori.one,shikimori.me,st.kp.yandex.net,avatars.mds.yandex.net,i.kodikres.com}
       MOVEX_IMAGE_CACHE_BYTES: ${MOVEX_IMAGE_CACHE_BYTES:-53687091200}

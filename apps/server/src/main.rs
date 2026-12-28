@@ -55,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Configure a private JWT_SECRET of at least 32 bytes".into());
     }
     let media = media::router().await?;
+    let publications = publication::router().await?;
     let catalog = catalog::Catalog::start(provider.clone());
     let app = Router::new()
         .route(
@@ -90,6 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/catalog", get(catalog::get_catalog))
         .with_state(catalog)
         .merge(media)
+        .merge(publications)
         .layer(cors.clone());
 
     // A standalone desktop installation can run the provider without a database.
@@ -116,6 +118,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let services = Router::new()
+        .route(
+            "/ready",
+            get(
+                |axum::extract::State(state): axum::extract::State<AppState>| async move {
+                    if publication::ready()
+                        && sqlx::query("SELECT 1").execute(&state.db).await.is_ok()
+                    {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    }
+                },
+            ),
+        )
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/refresh", post(auth::refresh))

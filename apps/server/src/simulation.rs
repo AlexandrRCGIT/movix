@@ -84,6 +84,7 @@ async fn run() {
     std::env::set_var("MOVEX_TEST_ANI_BASE", &api);
     providers::init(None).unwrap();
     let media = crate::media::router().await.unwrap();
+    let publications = crate::publication::router().await.unwrap();
     let catalog = catalog::Catalog::start(KodikState {
         http: client.clone(),
         token: Some("fixture".into()),
@@ -95,6 +96,7 @@ async fn run() {
             .route("/api/catalog", get(catalog::get_catalog))
             .with_state(catalog)
             .merge(media)
+            .merge(publications)
             .route("/api/v1/providers/config", get(providers::config)),
     )
     .await;
@@ -133,6 +135,53 @@ async fn run() {
     assert_eq!(response.status(), 304);
     assert!(response.bytes().await.unwrap().is_empty());
     let before = REQUESTS.load(Ordering::SeqCst);
+    let manifest = format!("{server}/api/v1/catalog/manifest");
+    let response = client.get(&manifest).send().await.unwrap();
+    let tag = response.headers()["etag"].clone();
+    let version = response
+        .json::<movex_shared::catalog::Manifest>()
+        .await
+        .unwrap();
+    let snapshot = client
+        .get(format!(
+            "{server}/api/v1/catalog/snapshots/{}/{}",
+            version.dataset_id, version.revision
+        ))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(snapshot.len() as u64, version.snapshot_bytes);
+    let jsonl = zstd::decode_all(&snapshot[..]).unwrap();
+    let text = std::str::from_utf8(&jsonl).unwrap();
+    assert!(text.contains("/seria/94/key/720p"));
+    assert!(
+        !text.contains("player.example")
+            && !text.contains("temporary")
+            && !text.contains("private")
+    );
+    providers::observe_player("//new.example/serial/93/key");
+    let response = client
+        .get(&manifest)
+        .header("If-None-Match", tag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 304);
+    assert!(response.bytes().await.unwrap().is_empty());
+    assert_eq!(
+        client
+            .get(&config)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["origins"]["kodik_player"],
+        "https://new.example"
+    );
     for _ in 0..100 {
         let body = client
             .get(&legacy)

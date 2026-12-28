@@ -224,7 +224,11 @@ async fn publish_next(db: &SqlitePool, catalog: &Catalog, restart: bool) -> Resu
     if restart && delivered == seq {
         *catalog.0.write().await = legacy_body.clone();
     }
-    crate::publication::publish(&titles).await?;
+    // A crash can leave the journal one edition ahead of collector_delivered.
+    // Restore legacy bytes without rolling a healthy journal back on restart.
+    if !(restart && delivered == seq && crate::publication::ready()) {
+        crate::publication::publish(&titles).await?;
+    }
     *catalog.0.write().await = legacy_body.clone();
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("INSERT INTO collector_delivered VALUES(1,?) ON CONFLICT(id) DO UPDATE SET seq=excluded.seq").bind(seq).execute(&mut *tx).await?;
