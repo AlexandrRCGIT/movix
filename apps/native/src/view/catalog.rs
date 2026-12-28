@@ -1,6 +1,6 @@
 use super::*;
 use crate::focus::button as press;
-use iced::widget::{column, pick_list, stack};
+use iced::widget::{column, stack};
 use iced::{border, gradient::Linear, padding, Pixels};
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -414,31 +414,7 @@ impl App {
             .iter()
             .find(|c| c.0 == self.filters.choices[5])
             .cloned();
-        pick_list(options, selected, |v| Msg::Filter(5, v.0))
-            .padding([9, 13])
-            .text_size(13)
-            .text_line_height(Pixels(17.))
-            .style(|_, s| pick_list::Style {
-                background: if s == pick_list::Status::Active {
-                    CONTROL
-                } else {
-                    color!(0x39393f)
-                }
-                .into(),
-                text_color: FG,
-                handle_color: color!(0xd5d5da),
-                placeholder_color: MUTED,
-                border: border::rounded(12),
-            })
-            .menu_style(|theme| iced::widget::overlay::menu::Style {
-                background: SHEET.into(),
-                text_color: color!(0xd9d9df),
-                selected_text_color: FG,
-                selected_background: color!(0x39393f).into(),
-                border: border::rounded(12).width(1).color(CONTROL),
-                ..iced::widget::overlay::menu::default(theme)
-            })
-            .into()
+        self.select(Menu::Sort, options, selected, |v| Msg::Filter(5, v.0))
     }
 
     fn discover_head<'a>(&self, total: u64, active: usize) -> Ui<'a> {

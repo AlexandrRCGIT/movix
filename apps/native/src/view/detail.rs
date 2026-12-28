@@ -1,5 +1,5 @@
 use super::*;
-use iced::widget::{column, pick_list, stack, Stack};
+use iced::widget::{column, stack, Stack};
 
 const CLEAR: Color = Color::TRANSPARENT;
 const SKY: Color = color!(0xa7d3ff);
@@ -59,23 +59,6 @@ fn gradient<'a>(angle: f32, stops: &[(f32, Color)], radius: f32) -> Ui<'a> {
             ..Default::default()
         })
         .into()
-}
-
-fn selector_style(_: &Theme, status: pick_list::Status) -> pick_list::Style {
-    pick_list::Style {
-        text_color: FG,
-        placeholder_color: MUTED,
-        handle_color: MUTED,
-        background: if matches!(status, pick_list::Status::Active) {
-            SIDE
-        } else {
-            PANEL
-        }
-        .into(),
-        border: iced::border::rounded(11)
-            .width(1)
-            .color(Color::WHITE.scale_alpha(0.06)),
-    }
 }
 
 impl App {
@@ -228,12 +211,7 @@ impl App {
             .find(|c| c.0 == string(&record["status"]))
             .cloned();
         controls = controls
-            .push(
-                pick_list(statuses, selected, |c| Msg::StatusChange(c.0))
-                    .padding([8, 12])
-                    .text_size(14)
-                    .style(selector_style),
-            )
+            .push(self.select(Menu::Status, statuses, selected, |c| Msg::StatusChange(c.0)))
             .push(pill(
                 self.tr("Избранное", "Favorites"),
                 BOOKMARK_ICON,
@@ -376,7 +354,7 @@ impl App {
                         .title
                         .split_once(" · ")
                         .map_or(t.title.as_str(), |(_, name)| name);
-                    releases.push(Choice(i, short(name, 24)));
+                    releases.push(Choice(i, name.to_owned()));
                 }
             }
             let current = releases
@@ -384,12 +362,8 @@ impl App {
                 .find(|c| self.tracks[c.0].episodes[0].release == ep.release)
                 .cloned();
             if !releases.is_empty() {
-                selectors = selectors.push(
-                    pick_list(releases, current, |c| Msg::Track(c.0))
-                        .style(selector_style)
-                        .text_size(13)
-                        .padding([8, 10]),
-                );
+                selectors = selectors
+                    .push(self.select(Menu::Release, releases, current, |c| Msg::Track(c.0)));
             }
             let seasons: Vec<_> = self
                 .tracks
@@ -407,12 +381,8 @@ impl App {
                 .collect();
             if seasons.len() > 1 {
                 let current = seasons.iter().find(|c| c.0 == self.track).cloned();
-                selectors = selectors.push(
-                    pick_list(seasons, current, |c| Msg::Track(c.0))
-                        .style(selector_style)
-                        .padding([8, 10])
-                        .text_size(13),
-                );
+                selectors = selectors
+                    .push(self.select(Menu::Season, seasons, current, |c| Msg::Track(c.0)));
             }
             selectors = selectors.push(
                 text_input(
@@ -616,7 +586,7 @@ impl App {
             screen = stack![screen, container(center).center(Fill)].into();
         }
         let mut stage = stack![screen].width(Fill).height(Fill);
-        let visible = video.chrome();
+        let visible = video.chrome() || self.menu.is_some();
         if visible {
             stage = stage.push(self.player_controls(episode));
         }
@@ -673,12 +643,9 @@ impl App {
                 .map(|(i, (q, _))| Choice(i, q.clone()))
                 .collect();
             let current = qualities.get(video.quality).cloned();
-            header = header.push(
-                pick_list(qualities, current, |c| Msg::Video(Quality(c.0)))
-                    .text_size(13)
-                    .padding([7, 10])
-                    .style(selector_style),
-            );
+            header = header.push(self.select(Menu::Quality, qualities, current, |c| {
+                Msg::Video(Quality(c.0))
+            }));
         }
         if let (Some(i), Some(track)) = (video.episode, self.tracks.get(self.track)) {
             if track.episodes.len() > 1 {
@@ -689,12 +656,8 @@ impl App {
                     .map(|(i, e)| Choice(i, format!("{} {}", self.tr("Серия", "Episode"), e.label)))
                     .collect();
                 let current = episodes.get(i).cloned();
-                header = header.push(
-                    pick_list(episodes, current, |c| Msg::Video(Play(c.0)))
-                        .text_size(13)
-                        .padding([7, 10])
-                        .style(selector_style),
-                );
+                header = header
+                    .push(self.select(Menu::Episode, episodes, current, |c| Msg::Video(Play(c.0))));
             }
         }
         header = header.push(pill(
@@ -808,12 +771,9 @@ impl App {
                 .iter()
                 .find(|c| c.0 == (s.speed * 100.).round() as u16)
                 .cloned();
-            transport = transport.push(
-                pick_list(speeds, current, |c| Msg::Video(Speed(c.0 as f64 / 100.)))
-                    .padding([7, 12])
-                    .text_size(13)
-                    .style(selector_style),
-            );
+            transport = transport.push(self.select(Menu::Speed, speeds, current, |c| {
+                Msg::Video(Speed(c.0 as f64 / 100.))
+            }));
             let footer = column![
                 row![
                     note(clock(s.position_sec)).size(12),

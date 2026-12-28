@@ -1,3 +1,5 @@
+pub(crate) mod select;
+use select::Menu;
 mod catalog;
 mod detail;
 mod profile;

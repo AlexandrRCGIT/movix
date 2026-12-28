@@ -1,5 +1,5 @@
 //! Add keyboard focus to Iced buttons without changing pointer handling.
-use super::Msg;
+use super::{view::select::Popup, Msg};
 use iced::advanced::{
     layout, mouse, renderer,
     widget::{operation::Focusable, tree, Operation, Tree},
@@ -27,14 +27,20 @@ impl Focusable for Focus {
 pub(crate) struct Press<'a> {
     inner: Button<'a, Msg>,
     msg: Option<Msg>,
+    popup: Option<Popup<'a>>,
 }
 pub(crate) fn button<'a>(content: impl Into<Element<'a, Msg>>) -> Press<'a> {
     Press {
         inner: Button::new(content),
         msg: None,
+        popup: None,
     }
 }
 impl<'a> Press<'a> {
+    pub fn with_popup(mut self, popup: Popup<'a>) -> Self {
+        self.popup = Some(popup);
+        self
+    }
     pub fn width(mut self, width: impl Into<Length>) -> Self {
         self.inner = self.inner.width(width);
         self
@@ -64,10 +70,23 @@ impl Widget<Msg, Theme, Renderer> for Press<'_> {
         tree::State::new(Focus::default())
     }
     fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.inner as &dyn Widget<Msg, Theme, Renderer>)]
+        let mut children = vec![Tree::new(&self.inner as &dyn Widget<Msg, Theme, Renderer>)];
+        if let Some(popup) = &self.popup {
+            children.push(Tree::new(&popup.body))
+        }
+        children
     }
     fn diff(&self, tree: &mut Tree) {
         tree.children[0].diff(&self.inner as &dyn Widget<Msg, Theme, Renderer>);
+        if let Some(popup) = &self.popup {
+            if let Some(t) = tree.children.get_mut(1) {
+                t.diff(&popup.body)
+            } else {
+                tree.children.push(Tree::new(&popup.body))
+            }
+        } else {
+            tree.children.truncate(1)
+        }
         if self.msg.is_none() {
             tree.state.downcast_mut::<Focus>().unfocus()
         }
@@ -86,7 +105,15 @@ impl Widget<Msg, Theme, Renderer> for Press<'_> {
         op: &mut dyn Operation,
     ) {
         if self.msg.is_some() {
-            op.focusable(None, layout.bounds(), tree.state.downcast_mut::<Focus>())
+            let id = match self.msg {
+                Some(Msg::ShowMenu(kind, _)) => Some(kind.id()),
+                _ => None,
+            };
+            op.focusable(
+                id.as_ref(),
+                layout.bounds(),
+                tree.state.downcast_mut::<Focus>(),
+            )
         }
     }
     fn update(
@@ -103,6 +130,17 @@ impl Widget<Msg, Theme, Renderer> for Press<'_> {
         let focus = tree.state.downcast_mut::<Focus>();
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(_)) => focus.unfocus(),
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(Named::ArrowUp | Named::ArrowDown),
+                repeat: false,
+                ..
+            }) if focus.0 && matches!(self.msg, Some(Msg::ShowMenu(..))) => {
+                if let Some(msg) = self.msg.clone() {
+                    shell.publish(msg);
+                    shell.capture_event();
+                    return;
+                }
+            }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key: Key::Named(Named::Enter | Named::Space),
                 repeat: false,
@@ -149,6 +187,20 @@ impl Widget<Msg, Theme, Renderer> for Press<'_> {
                 iced::Color::TRANSPARENT,
             );
         }
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        l: Layout<'_>,
+        _: &Renderer,
+        _: &Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Msg, Theme, Renderer>> {
+        Some(
+            self.popup
+                .as_mut()?
+                .layer(&mut tree.children[1], l.bounds() + translation),
+        )
     }
     fn mouse_interaction(
         &self,

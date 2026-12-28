@@ -68,6 +68,12 @@ enum Msg {
     Back,
     Resize(Size),
     NavFrame,
+    ShowMenu(view::select::Menu, usize),
+    MenuMove(usize),
+    MenuQuery(String),
+    Pick(Box<Msg>),
+    CloseMenu,
+    ReturnToMenu,
     Key(keyboard::Event),
     Language,
     Search(String),
@@ -129,6 +135,7 @@ struct App {
     root: PathBuf,
     server: String,
     page: Page,
+    menu: Option<view::select::Selection>,
     tab_motion: Option<(Page, std::time::Instant)>,
     en: bool,
     width: f32,
@@ -203,6 +210,7 @@ impl App {
             root,
             server,
             page: Page::Catalog,
+            menu: None,
             tab_motion: None,
             width: initial_size().width,
             queries: Default::default(),
@@ -467,8 +475,66 @@ impl App {
             _ => Task::none(),
         }
     }
+    fn scroll_menu(index: usize) -> Work {
+        operation::scroll_to(
+            "select-list",
+            operation::AbsoluteOffset {
+                x: 0.,
+                y: index.saturating_sub(3) as f32 * 34.,
+            },
+        )
+    }
     fn update(&mut self, msg: Msg) -> Work {
+        if matches!(
+            msg,
+            Msg::Page(_)
+                | Msg::Resize(_)
+                | Msg::Open(..)
+                | Msg::Back
+                | Msg::CloseMenu
+                | Msg::Pick(_)
+        ) {
+            self.menu = None;
+        }
         match msg {
+            Msg::ShowMenu(kind, current) => {
+                self.menu = Some(view::select::Selection {
+                    kind,
+                    current,
+                    query: String::new(),
+                });
+                return Task::batch([
+                    operation::focus("select-search"),
+                    Self::scroll_menu(current),
+                ]);
+            }
+            Msg::MenuQuery(q) => {
+                if let Some(menu) = &mut self.menu {
+                    menu.query = q;
+                    menu.current = 0
+                }
+                return Self::scroll_menu(0);
+            }
+            Msg::MenuMove(i) => {
+                if let Some(menu) = &mut self.menu {
+                    menu.current = i
+                }
+                return Self::scroll_menu(i);
+            }
+            Msg::Pick(action) => return self.update(*action),
+            Msg::ReturnToMenu => {
+                if let Some(menu) = self.menu.take() {
+                    return Task::batch([
+                        self.update(Msg::CloseMenu),
+                        operation::focus(menu.kind.id()),
+                    ]);
+                }
+            }
+            Msg::CloseMenu => {
+                if self.video.open {
+                    return self.control(Control::Wake);
+                }
+            }
             Msg::Key(k) => return self.key(k),
             Msg::NavFrame => {
                 if self
