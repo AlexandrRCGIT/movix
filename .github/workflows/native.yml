@@ -16,6 +16,9 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-2022
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v6
       - run: rustup toolchain install stable --profile minimal
@@ -27,3 +30,22 @@ jobs:
           if ($tree -match '^(tauri|wry|webview2-com|webkit2gtk|cef) ') { throw "Browser runtime in native dependency graph" }
       - run: cargo +stable test --locked -p movex-native -p movex-desktop-core
       - run: cargo +stable build --locked -p movex-native
+      - name: Test playback with the same pinned libmpv as the desktop installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path portable
+          $archive = "$env:RUNNER_TEMP/mpv.7z"
+          Invoke-WebRequest "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne "9F7CB0C52E4E1297AA5AB2E33FE59273B81646A8D93B9361042D8D4C875D3AF5") { throw "Invalid libmpv archive" }
+          7z e $archive -oportable -y -r libmpv-2.dll
+          if ((Get-FileHash portable/libmpv-2.dll).Hash -ne "0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A") { throw "Invalid libmpv DLL" }
+          $env:PATH = "$pwd\portable;$env:PATH"
+          cargo +stable test --locked -p movex-desktop-core native_play_pause_seek -- --ignored
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/debug/movex-native.exe portable/AnimeView.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnimeView-Native-Windows-x64-test
+          path: portable/
+          retention-days: 7
+          if-no-files-found: error

@@ -327,3 +327,20 @@ fn ratings_survive_upgrade_and_filter_before_pagination() {
     assert_eq!(filtered["total"], 1);
     assert_eq!(filtered["titles"][0]["id"], "b");
 }
+
+#[test]
+fn genres_merge_case_variants_and_count_each_title_once() {
+    let dir = tempdir().unwrap();
+    let mut a = upsert("a", "Север");
+    a["title"]["genres"] = json!(["драма", "Драма"]);
+    let mut b = upsert("b", "Юг");
+    b["title"]["genres"] = json!(["драма"]);
+    load(dir.path(), None, 1, &[a, b]);
+    let mut req = request();
+    let all = page(dir.path(), "", req.clone()).unwrap();
+    assert_eq!(all["genres"], json!([["Драма", 2]]));
+    req["filters"]["genres"] = json!(["драма"]);
+    let selected = page(dir.path(), "", req).unwrap();
+    assert_eq!(selected["total"], 2);
+    assert_eq!(selected["genres"], json!([["драма", 2]]));
+}

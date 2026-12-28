@@ -5,6 +5,7 @@ use movex_desktop_core::{
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+pub const PAGE_SIZE: usize = 24;
 pub fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
@@ -59,7 +60,7 @@ pub struct Filters {
 impl Filters {
     pub fn request(&self, query: &str, offset: usize) -> Value {
         let [status, source, era, length, rating, sort] = self.choices;
-        json!({"query":query.trim(),"weights":{},"offset":offset,"limit":24,
+        json!({"query":query.trim(),"weights":{},"offset":offset,"limit":PAGE_SIZE,
             "filters":{"genres":self.genres,"source":source,"status":status,"era":era,"length":length,"rating":rating,"sort":sort}})
     }
 }
@@ -271,6 +272,31 @@ mod tests {
         p["progress"] = Value::Null;
         assert_eq!(ep.resume(&p), 30.);
         assert_eq!(ep.resume(&ep.patch(95., 100.)), 0.);
+    }
+    #[test]
+    fn only_direct_available_episodes_are_selectable() {
+        let card = json!({"sources":[
+            {"provider":"anilibria","available":false,"material_id":"a"},
+            {"provider":"kodik","material_id":"m","available":true,"translation":{"title":"studio"},
+             "seasons":[{"label":"2","available":true,"episodes":[
+                {"label":"7","id":"7","available":true,"player":{"origin_key":"kodik_player","path":"/seria/7"}},
+                {"label":"8","available":false},{"label":"9","available":true,"player":{"origin_key":"other","path":"/seria/9"}}]}]},
+            {"provider":"kodik","material_id":"f","available":true,"player":{"origin_key":"kodik_player","path":"/video/film"}}
+        ]});
+        let options = tracks(&card);
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].episodes.len(), 1);
+        assert_eq!(options[0].episodes[0].label, "7");
+        assert_eq!(options[0].episodes[0].voice, "m");
+        assert_eq!(options[1].episodes[0].path.as_deref(), Some("/video/film"));
+    }
+    #[test]
+    fn library_does_not_store_remote_art_or_sources() {
+        let summary = compact(
+            &json!({"id":"1","title_ru":"Test","poster_url":"example","sources":["example"]}),
+        );
+        assert_eq!(summary["title_ru"], "Test");
+        assert!(summary.get("poster_url").is_none() && summary.get("sources").is_none());
     }
     #[test]
     fn no_foreign_player() {

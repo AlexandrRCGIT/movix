@@ -77,12 +77,21 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
     {
         return Err(Error::Invalid);
     }
+    // SQLite NOCASE folds ASCII only. Preserve the display spelling and merge
+    // case variants from different providers, including existing databases.
+    use rusqlite::functions::FunctionFlags;
+    db.create_scalar_function(
+        "genre_key",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(ctx.get::<String>(0)?.trim().to_lowercase()),
+    )?;
     let query = normalize(&req.query);
     let words = json!(query.split_whitespace().collect::<Vec<_>>()).to_string();
     let genres = json!(f.genres).to_string();
     // A row carries one bit per failed filter. Each facet ignores its own bit.
     let hits = "WITH words AS MATERIALIZED(SELECT value FROM json_each(?1)),
-        selected AS MATERIALIZED(SELECT value FROM json_each(?2)),
+        selected AS MATERIALIZED(SELECT genre_key(value) AS value FROM json_each(?2)),
         hits AS (
         SELECT title_id,
            (source & ?3 != ?3) |
@@ -93,7 +102,7 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
         FROM titles AS t
         WHERE (?1='[]' OR NOT EXISTS (SELECT 1 FROM words WHERE instr(t.search,value)=0))
           AND (?2='[]' OR NOT EXISTS (SELECT 1 FROM selected AS g
-              WHERE NOT EXISTS (SELECT 1 FROM genres WHERE title_id=t.title_id AND genre=g.value)))
+              WHERE NOT EXISTS (SELECT 1 FROM genres WHERE title_id=t.title_id AND genre_key(genre)=g.value)))
     )";
     let args = params![words, genres, f.source, f.status, f.era, f.length, f.rating];
     let mut source = [0; 4];
@@ -140,8 +149,8 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
 
     let mut genre_counts = db.prepare(&format!(
         "{hits}
-        SELECT genre,coalesce(sum(misses=0),0) FROM genres JOIN hits USING(title_id)
-        GROUP BY genre ORDER BY count(misses) DESC,genre"
+        SELECT min(genre), count(DISTINCT CASE WHEN misses=0 THEN title_id END) FROM genres JOIN hits USING(title_id)
+        GROUP BY genre_key(genre) ORDER BY count(DISTINCT title_id) DESC,min(genre)"
     ))?;
     let mut items = genre_counts
         .query_map(args, |row| {
@@ -149,7 +158,12 @@ pub(super) fn page(db: &Connection, server: &str, request: Value) -> Result<Valu
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for selected in f.genres {
-        if !items.iter().any(|(name, _)| name == &selected) {
+        if let Some((name, _)) = items
+            .iter_mut()
+            .find(|(name, _)| name.trim().to_lowercase() == selected.trim().to_lowercase())
+        {
+            *name = selected;
+        } else {
             items.push((selected, 0));
         }
     }

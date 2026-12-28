@@ -101,18 +101,28 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
     #[test]
-    #[ignore = "requires libmpv and MOVEX_TEST_VIDEO pointing to a moving clip longer than six seconds"]
+    #[ignore = "requires libmpv"]
     fn native_play_pause_seek() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let clip = temp.path().join("motion.y4m");
+        if std::env::var_os("MOVEX_TEST_VIDEO").is_none() {
+            let mut file = std::fs::File::create(&clip).unwrap();
+            file.write_all(b"YUV4MPEG2 W160 H90 F24:1 Ip A1:1 C420jpeg\n")
+                .unwrap();
+            for frame in 0..192 {
+                file.write_all(b"FRAME\n").unwrap();
+                file.write_all(&[frame + 16; 160 * 90]).unwrap();
+                file.write_all(&[128; 160 * 90 / 2]).unwrap();
+            }
+        }
+        let path = std::env::var_os("MOVEX_TEST_VIDEO")
+            .map(std::path::PathBuf::from)
+            .unwrap_or(clip);
         let player = PlayerController::new();
         player.init_surface().unwrap();
         player
-            .load_url(
-                &std::env::var("MOVEX_TEST_VIDEO").unwrap(),
-                1,
-                0.,
-                false,
-                |_| {},
-            )
+            .load_url(path.to_str().unwrap(), 1, 0., false, |_| {})
             .unwrap();
         let wait = |predicate: fn(&PlayerStateDto) -> bool| {
             let start = Instant::now();

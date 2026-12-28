@@ -4,11 +4,10 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-iced = { version = "0.14", features = ["tokio", "image", "svg"] }
+iced = { version = "0.14", features = ["tokio", "image", "svg", "advanced"] }
 serde_json.workspace = true
 tokio.workspace = true
 reqwest = { version = "0.12", features = ["json"] }
 rfd = "0.15"
 directories = "6"
 movex-desktop-core = { path = "../../crates/desktop-core" }
-image = { version = "0.25", default-features = false, features = ["png","jpeg","webp"] }

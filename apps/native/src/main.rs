@@ -1,10 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod focus;
 mod model;
 mod video;
 mod view;
 use iced::{
     keyboard,
-    widget::{image::Handle, operation},
+    widget::{
+        image::{Allocation, Handle},
+        operation,
+    },
     window, Size, Subscription, Task,
 };
 use model::*;
@@ -36,6 +40,7 @@ fn main() -> iced::Result {
         .default_font(view::FACE)
         .window(window::Settings {
             size: initial_size(),
+            exit_on_close_request: false,
             min_size: Some(Size::new(960., 640.)),
             icon: window::icon::from_file_data(
                 include_bytes!("../../desktop/src-tauri/icons/128x128.png"),
@@ -70,14 +75,15 @@ enum Msg {
     Filters,
     Filter(usize, usize),
     Genre(String),
+    GenreSearch(String),
     Reset,
-    More,
+    Offset(usize),
     Fetch(u64, usize),
     Sync(&'static str),
     Poll,
     Status(bool, Result<catalog::Status, String>),
     Results(u64, usize, Result<Value, String>),
-    Art(String, Option<Handle>),
+    Art(String, Option<Allocation>),
     Open(Value, bool),
     Detail(u64, bool, Result<Value, String>),
     Track(usize),
@@ -103,8 +109,7 @@ enum Msg {
     Torrent(u64),
     Files(u64, Result<TorrentSessionDto, String>),
     TorrentFile(usize),
-    #[cfg(debug_assertions)]
-    Capture,
+    Close,
 }
 // Do not include passwords, tokens or stream URLs in diagnostic output.
 impl std::fmt::Debug for Msg {
@@ -120,8 +125,10 @@ struct App {
     en: bool,
     width: f32,
     queries: [String; 3],
+    offset: usize,
     slide: usize,
     list_mode: bool,
+    genre_search: String,
     filters: Filters,
     expanded: bool,
     revision: u64,
@@ -130,11 +137,12 @@ struct App {
     status: catalog::Status,
     titles: Vec<Value>,
     meta: Value,
-    images: HashMap<String, Option<Handle>>,
+    images: HashMap<String, Option<Allocation>>,
     cache: Arc<ImageCache>,
     profile: Value,
     queue: VecDeque<(String, Action)>,
     busy: bool,
+    closing: bool,
     username: String,
     password: String,
     register: bool,
@@ -178,8 +186,10 @@ impl App {
             page: Page::Catalog,
             width: initial_size().width,
             queries: Default::default(),
+            offset: 0,
             slide: 0,
             list_mode: false,
+            genre_search: String::new(),
             filters: Filters::default(),
             expanded: false,
             revision: 0,
@@ -192,6 +202,7 @@ impl App {
             profile: Value::Null,
             queue: VecDeque::new(),
             busy: false,
+            closing: false,
             username: String::new(),
             password: String::new(),
             register: false,
@@ -222,17 +233,11 @@ impl App {
         {
             work.push(app.update(Msg::Local(Some(path))))
         }
-        #[cfg(debug_assertions)]
-        if let Ok(seconds) = std::env::var("MOVEX_CAPTURE_AFTER") {
-            work.push(Task::perform(
-                tokio::time::sleep(Duration::from_secs(seconds.parse().unwrap_or(8))),
-                |_| Msg::Capture,
-            ));
-        }
         (app, Task::batch(work))
     }
     fn subscription(&self) -> Subscription<Msg> {
         let mut subs = vec![
+            window::close_requests().map(|_| Msg::Close),
             window::resize_events().map(|(_, size)| Msg::Resize(size)),
             keyboard::listen().map(Msg::Key),
             iced::time::every(Duration::from_secs(1800)).map(|_| Msg::Sync("auto")),
@@ -335,22 +340,29 @@ impl App {
             let url = url.to_owned();
             self.images.insert(url.clone(), None);
             let cache = self.cache.clone();
-            tasks.push(Task::perform(
-                async move {
-                    let mut bytes = None;
-                    for attempt in 0..3 {
-                        if attempt > 0 {
-                            tokio::time::sleep(Duration::from_secs(attempt)).await
+            tasks.push(
+                Task::perform(
+                    async move {
+                        let mut bytes = None;
+                        for attempt in 0..3 {
+                            if attempt > 0 {
+                                tokio::time::sleep(Duration::from_secs(attempt)).await
+                            }
+                            if let Ok((data, _)) = cache.get_or_fetch(&url).await {
+                                bytes = Some(Handle::from_bytes(data));
+                                break;
+                            }
                         }
-                        if let Ok((data, _)) = cache.get_or_fetch(&url).await {
-                            bytes = Some(Handle::from_bytes(data));
-                            break;
-                        }
-                    }
-                    (url, bytes)
-                },
-                |(url, h)| Msg::Art(url, h),
-            ))
+                        (url, bytes)
+                    },
+                    |result| result,
+                )
+                .then(|(url, h)| match h {
+                    Some(handle) => iced::widget::image::allocate(handle)
+                        .map(move |a| Msg::Art(url.clone(), a.ok())),
+                    None => Task::done(Msg::Art(url, None)),
+                }),
+            )
         }
         Task::batch(tasks)
     }
@@ -373,6 +385,18 @@ impl App {
                 } else {
                     operation::focus_next()
                 }
+            }
+            Key::Character("1" | "2" | "3" | "4" | "5")
+                if modifiers.command() && !self.video.open =>
+            {
+                let page = match key.as_ref() {
+                    Key::Character("1") => Page::Catalog,
+                    Key::Character("2") => Page::Favorites,
+                    Key::Character("3") => Page::History,
+                    Key::Character("4") => Page::Account,
+                    _ => Page::Settings,
+                };
+                Task::done(Msg::Page(page))
             }
             Key::Character("k") if modifiers.command() => operation::focus("search"),
             Key::Character("o") if modifiers.command() && !self.video.open => Task::done(Msg::File),
@@ -399,6 +423,7 @@ impl App {
                 self.password.clear();
                 return operation::snap_to("main", iced::widget::scrollable::RelativeOffset::START);
             }
+            Msg::Back if self.video.full => return self.control(Control::Fullscreen),
             Msg::Back if self.video.open => return self.control(Control::Stop),
             Msg::Back if !self.selected.is_null() => return self.update(Msg::Page(self.page)),
             Msg::Back if self.expanded && self.page == Page::Catalog => self.expanded = false,
@@ -427,7 +452,9 @@ impl App {
                         let changed = self.status.revision != s.revision
                             || self.status.dataset_id != s.dataset_id;
                         self.status = s;
-                        if self.status.revision.is_some() && (changed || done) {
+                        if self.status.revision.is_some()
+                            && (changed || (done && self.meta.is_null()))
+                        {
                             return self.refresh(false);
                         }
                     }
@@ -438,7 +465,7 @@ impl App {
                     }
                 }
             }
-            Msg::Search(q) => {
+            Msg::Search(q) if (self.page as usize) < 3 => {
                 self.queries[self.page as usize] = q;
                 if self.page == Page::Catalog {
                     return self.refresh(true);
@@ -451,6 +478,7 @@ impl App {
                 self.filters.choices[i] = v;
                 return self.refresh(false);
             }
+            Msg::GenreSearch(s) => self.genre_search = s,
             Msg::Genre(name) => {
                 let g = &mut self.filters.genres;
                 if g.contains(&name) {
@@ -461,10 +489,14 @@ impl App {
                 return self.refresh(false);
             }
             Msg::Reset => {
+                self.genre_search.clear();
                 self.filters = Filters::default();
                 return self.update(Msg::Search(String::new()));
             }
-            Msg::More => return self.update(Msg::Fetch(self.revision, self.titles.len())),
+            Msg::Offset(offset) => {
+                self.revision += 1;
+                return self.update(Msg::Fetch(self.revision, offset));
+            }
             Msg::Fetch(rev, offset) if rev == self.revision => {
                 self.loading = true;
                 let req = self.filters.request(&self.queries[0], offset);
@@ -477,23 +509,33 @@ impl App {
                 self.loading = false;
                 match result {
                     Ok(mut v) => {
-                        if offset == 0 {
-                            self.titles.clear();
-                            self.images.retain(|k, h| {
-                                h.is_some()
-                                    && (self.selected["poster_url"] == k.as_str()
-                                        || list(&v["titles"])
-                                            .iter()
-                                            .any(|t| t["poster_url"] == k.as_str())
-                                        || list(&v["featured"])
-                                            .iter()
-                                            .any(|t| t["backdrop"] == k.as_str()))
-                            })
-                        }
+                        let moved = self.offset != offset;
+                        self.offset = offset;
+                        self.titles.clear();
+                        self.images.retain(|k, h| {
+                            h.is_some()
+                                && (self.selected["poster_url"] == k.as_str()
+                                    || list(&v["titles"])
+                                        .iter()
+                                        .any(|t| t["poster_url"] == k.as_str())
+                                    || list(&v["featured"])
+                                        .iter()
+                                        .any(|t| t["backdrop"] == k.as_str()))
+                        });
                         self.titles.extend(list(&v["titles"]).iter().cloned());
                         v["titles"] = Value::Null;
                         self.meta = v;
-                        return self.artwork();
+                        let images = self.artwork();
+                        if moved && self.page == Page::Catalog && self.selected.is_null() {
+                            return Task::batch([
+                                images,
+                                operation::snap_to(
+                                    "main",
+                                    iced::widget::scrollable::RelativeOffset::START,
+                                ),
+                            ]);
+                        }
+                        return images;
                     }
                     Err(e) => self.error = Some(e),
                 }
@@ -538,7 +580,9 @@ impl App {
                                     && e.season == number(&p["season"])
                                     && e.provider == p["provider"]
                                     && e.voice == p["voice"]
-                                    && e.release == p["release_id"]
+                                    && (e.provider == "kodik"
+                                        || e.release == p["release_id"]
+                                        || p["release_id"].is_null())
                             })
                             .map(|j| (i, j))
                     }) {
@@ -607,10 +651,18 @@ impl App {
             }
             Msg::Profile(sync, r) => {
                 self.busy = false;
+                if self.closing && self.queue.is_empty() {
+                    return iced::exit();
+                }
                 match r {
                     Ok(v) => {
                         if let Some(e) = v["error"].as_str() {
                             self.error = Some(e.into())
+                        }
+                        if self.profile["error"].as_str() == self.error.as_deref()
+                            && v["error"].is_null()
+                        {
+                            self.error = None
                         }
                         self.profile = v;
                         if sync
@@ -689,18 +741,26 @@ impl App {
                     return self.control(Control::Direct(f.name.clone(), f.stream_url.clone()));
                 }
             }
-            #[cfg(debug_assertions)]
-            Msg::Capture => {
-                return window::oldest().and_then(window::screenshot).then(|s| {
-                    let _ = image::save_buffer(
-                        std::env::temp_dir().join("movex-native.png"),
-                        &s.rgba,
-                        s.size.width,
-                        s.size.height,
-                        image::ColorType::Rgba8,
-                    );
+            Msg::Close => {
+                if self.closing {
+                    return iced::exit();
+                }
+                self.closing = true;
+                let task = if self.video.open {
+                    self.control(Control::Stop)
+                } else {
                     Task::none()
-                })
+                };
+                if !self.busy {
+                    return iced::exit();
+                }
+                return Task::batch([
+                    task,
+                    Task::perform(
+                        async { tokio::time::sleep(Duration::from_secs(3)).await },
+                        |_| Msg::Close,
+                    ),
+                ]);
             }
             _ => {}
         }
