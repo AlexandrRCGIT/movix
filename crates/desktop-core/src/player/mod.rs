@@ -1,4 +1,6 @@
 mod events;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod gpu;
 mod session;
 use libloading::Library;
 use serde::Serialize;
@@ -99,6 +101,7 @@ impl Default for PlayerStateDto {
 struct MpvRaw {
     session: Session,
     preset: String,
+    original_scaling: Option<[String; 4]>,
     _lib: Library,
     _gl_lib: Option<Box<Library>>,
     handle: *mut c_void,
@@ -254,6 +257,7 @@ impl MpvRaw {
             let raw = Self {
                 session: Session::new(0, 0., true, false),
                 preset: "off".into(),
+                original_scaling: None,
                 _lib: lib,
                 _gl_lib: None,
                 handle,
@@ -373,7 +377,7 @@ impl MpvRaw {
     }
 
     unsafe fn render_gl_frame(&self, width: i32, height: i32, redraw: bool) -> bool {
-        if self.render_ctx.is_null() || width <= 0 || height <= 0 {
+        if self.render_ctx.is_null() || self._gl_lib.is_none() || width <= 0 || height <= 0 {
             return false;
         }
         let flags = (self.mpv_render_context_update)(self.render_ctx);
@@ -485,37 +489,44 @@ impl MpvRaw {
     }
 
     fn apply_shaders(&mut self, preset: &str, chain: &str) -> Result<(), String> {
-        let scale = if preset == "off" {
-            "bilinear"
-        } else if cfg!(target_os = "macos") {
+        let keys = ["scale", "cscale", "dscale", "glsl-shaders"];
+        let read = |key| self.string(key).ok_or_else(|| format!("Cannot read {key}"));
+        let previous = [
+            read(keys[0])?,
+            read(keys[1])?,
+            read(keys[2])?,
+            read(keys[3])?,
+        ];
+        let scale = if cfg!(target_os = "macos") {
             "spline36"
         } else {
             "ewa_lanczossharp"
         };
-        let mut previous = Vec::new();
-        for key in ["scale", "cscale", "dscale", "glsl-shaders"] {
-            if preset == "off" && key == "dscale" {
-                continue;
-            }
-            let old = self
-                .string(key)
-                .ok_or_else(|| format!("Cannot read {key}"))?;
-            previous.push((key, old));
-        }
-        for (i, (key, old)) in previous.iter().enumerate() {
-            let val = match *key {
-                "glsl-shaders" => chain,
-                "dscale" => "mitchell",
-                _ => scale,
-            };
-            if old != val {
-                if let Err(e) = self.set_str(key, val) {
-                    for (k, v) in previous[..i].iter().rev() {
-                        let _ = self.set_str(k, v);
+        let next = if preset == "off" {
+            // Different libmpv versions ship different defaults. Restore all
+            // four settings as they were before the first active preset.
+            self.original_scaling
+                .as_ref()
+                .ok_or("Missing initial scaling settings")?
+                .each_ref()
+                .map(String::as_str)
+        } else {
+            [scale, scale, "mitchell", chain]
+        };
+        for (i, key) in keys.iter().enumerate() {
+            if previous[i] != next[i] {
+                if let Err(e) = self.set_str(key, next[i]) {
+                    for j in (0..i).rev() {
+                        let _ = self.set_str(keys[j], &previous[j]);
                     }
                     return Err(e);
                 }
             }
+        }
+        if preset == "off" {
+            self.original_scaling = None;
+        } else if self.original_scaling.is_none() {
+            self.original_scaling = Some(previous);
         }
         self.preset = preset.into();
         self.session.state.preset = self.preset.clone();
@@ -561,20 +572,20 @@ impl MpvRaw {
     }
 }
 
+#[derive(Default)]
 pub struct PlayerController {
     // Drop the worker before the final Arc to libmpv.
     worker: Mutex<(u64, Option<events::Worker>)>,
+    // The GPU thread must free its render context before libmpv is unloaded.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    gpu: std::sync::OnceLock<gpu::Worker>,
     mpv: Arc<Mutex<Option<MpvRaw>>>,
     render_lock: Mutex<()>,
 }
 
 impl PlayerController {
     pub fn new() -> Self {
-        Self {
-            worker: Mutex::new((0, None)),
-            mpv: Arc::new(Mutex::new(None)),
-            render_lock: Mutex::new(()),
-        }
+        Self::default()
     }
 
     pub fn ensure_created(&self, parent: Option<isize>) -> Result<(), String> {
@@ -585,7 +596,12 @@ impl PlayerController {
         Ok(())
     }
 
-    /// Must be called on main thread with OpenGL context current.
+    /// Initializes a caller-owned OpenGL surface.
+    ///
+    /// # Safety
+    /// The caller must keep the OpenGL context current on this thread during
+    /// initialization, rendering and teardown. The callback and its data must
+    /// remain valid until the render context is freed.
     pub unsafe fn init_gl_render(
         self: &Arc<Self>,
         update_cb: unsafe extern "C" fn(*mut c_void),
@@ -593,9 +609,14 @@ impl PlayerController {
     ) -> Result<(), String> {
         let mut guard = self.mpv.lock().map_err(|e| e.to_string())?;
         let mpv = guard.as_mut().ok_or("Player not created")?;
+        if self.has_gpu_surface() || (!mpv.render_ctx.is_null() && mpv._gl_lib.is_none()) {
+            return Err("The player already owns a video surface".into());
+        }
         mpv.init_gl_render_context(update_cb, cb_ctx)
     }
 
+    /// # Safety
+    /// The context passed to `init_gl_render` must be current on the calling thread.
     pub unsafe fn render_gl_frame(&self, width: i32, height: i32, redraw: bool) -> bool {
         let _rl = self.render_lock.lock();
         if let Ok(guard) = self.mpv.lock() {
@@ -708,6 +729,9 @@ impl PlayerController {
         if preset == "off" {
             return mpv.apply_shaders(preset, "");
         }
+        if !mpv.render_ctx.is_null() && mpv._gl_lib.is_none() {
+            return Err("Anime4K requires GPU rendering".into());
+        }
         let files: &[&str] = match preset {
             "mode_a_fast" => &[
                 "Anime4K_Clamp_Highlights.glsl",
@@ -777,7 +801,7 @@ impl PlayerController {
         let mut paths = Vec::with_capacity(files.len());
         for f in files {
             let full = dir.join(f);
-            if !full.exists() {
+            if !full.is_file() {
                 return Err(format!("Missing Anime4K shader: {}", full.display()));
             }
             paths.push(full.to_string_lossy().to_string());

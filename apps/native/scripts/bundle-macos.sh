@@ -8,6 +8,8 @@ dir="${CARGO_TARGET_DIR:-target}/release"
 app="$dir/AnimeView Native.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$dir/movex-native" "$app/Contents/MacOS/AnimeView"
+mkdir -p "$app/Contents/Resources/shaders"
+cp -R apps/desktop/src-tauri/resources/shaders/anime4k "$app/Contents/Resources/shaders/"
 cp apps/desktop/src-tauri/icons/icon.icns "$app/Contents/Resources/AnimeView.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

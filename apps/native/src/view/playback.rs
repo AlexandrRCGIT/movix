@@ -1,0 +1,373 @@
+use super::select::Popup;
+use super::*;
+use crate::video::Setting;
+use iced::{
+    widget::{column, mouse_area},
+    Shadow, Vector,
+};
+
+impl App {
+    pub(super) fn player_settings(&self) -> Ui<'static> {
+        let prefs = self.video.prefs;
+        let mut toggles = Column::new().spacing(3);
+        for (setting, on, label) in [
+            (
+                Setting::Autoplay,
+                prefs.autoplay,
+                self.tr("Следующая серия", "Play next episode"),
+            ),
+            (
+                Setting::Opening,
+                prefs.auto_opening,
+                self.tr("Пропускать опенинг", "Skip opening"),
+            ),
+            (
+                Setting::Ending,
+                prefs.auto_ending,
+                self.tr("Пропускать эндинг", "Skip ending"),
+            ),
+        ] {
+            let thumb = container(space())
+                .width(12)
+                .height(12)
+                .style(|_| panel(Color::WHITE, 9.));
+            let track = container(thumb)
+                .padding(3)
+                .width(30)
+                .height(18)
+                .align_x(if on {
+                    iced::alignment::Horizontal::Right
+                } else {
+                    iced::alignment::Horizontal::Left
+                })
+                .style(move |_| {
+                    panel(
+                        if on {
+                            color!(0x2786ed)
+                        } else {
+                            color!(0x555b64)
+                        },
+                        20.,
+                    )
+                });
+            toggles = toggles.push(
+                crate::focus::button(
+                    row![
+                        text(label)
+                            .size(if self.video.open { 13 } else { 14 })
+                            .width(Fill),
+                        track
+                    ]
+                    .align_y(Center)
+                    .spacing(10),
+                )
+                .padding([3, 5])
+                .width(Fill)
+                .on_press(Msg::Video(Control::Toggle(setting)))
+                .style(|_, s| button::Style {
+                    text_color: FG,
+                    background: Some(
+                        Color::WHITE
+                            .scale_alpha(if s == button::Status::Active {
+                                0.
+                            } else {
+                                0.09
+                            })
+                            .into(),
+                    ),
+                    border: iced::border::rounded(7),
+                    ..Default::default()
+                }),
+            );
+        }
+        toggles.into()
+    }
+
+    pub(super) fn voice_picker(&self) -> Option<Ui<'static>> {
+        let episode = self.episode(self.video.episode?)?;
+        let mut items = Vec::new();
+        for (i, t) in self.tracks.iter().enumerate() {
+            if !t
+                .episodes
+                .iter()
+                .any(|e| e.label == episode.label && e.season == episode.season)
+            {
+                continue;
+            }
+            let name = if t.episodes[0].provider == "anilibria" {
+                "AniLibria"
+            } else {
+                t.title.split_once(" · ").map_or(&*t.title, |(_, n)| n)
+            };
+            if !items.iter().any(|c: &Choice<usize>| c.1 == name) || i == self.track {
+                items.retain(|c| c.1 != name);
+                items.push(Choice(i, name.to_owned()))
+            }
+        }
+        let current = items.iter().find(|c| c.0 == self.track).cloned();
+        (items.len() > 1).then(|| {
+            self.select(Menu::Voice, items, current, |c| {
+                Msg::Video(Control::Voice(c.0))
+            })
+        })
+    }
+
+    pub(super) fn upscale_picker(&self) -> Ui<'static> {
+        let v = &self.video;
+        let current = v.preset;
+        let modes = [
+            self.tr("Без обработки", "Original"),
+            self.tr("Чёткие линии", "Crisp lines"),
+            self.tr("Мягкие линии", "Soft lines"),
+            self.tr("Детализация", "Fine detail"),
+            self.tr("Шумоподавление", "Denoise"),
+        ];
+        let open = self.menu.as_ref().filter(|s| s.kind == Menu::Upscale);
+        let arrow = if open.is_some() {
+            "M5 15l7-7 7 7"
+        } else {
+            "M5 9l7 7 7-7"
+        };
+        let spark="M10 3l2.4 6.6L19 12l-6.6 2.4L10 21l-2.4-6.6L1 12l6.6-2.4z M19 2v6 M16 5h6 M20 17v4 M18 19h4";
+        let trigger = crate::focus::button(
+            row![
+                glyph(spark, if current == 0 { FG } else { BLUE }, 15.),
+                text(modes[current]).size(12),
+                glyph(arrow, FG, 13.)
+            ]
+            .spacing(8)
+            .height(29)
+            .align_y(Center),
+        )
+        .padding([0, 12])
+        .on_press(Msg::ShowMenu(Menu::Upscale, current))
+        .style(|_, s| button::Style {
+            background: Some(
+                if s == button::Status::Active {
+                    color!(0x292a30, 0.93)
+                } else {
+                    color!(0x42434b)
+                }
+                .into(),
+            ),
+            border: iced::border::rounded(20),
+            text_color: FG,
+            ..Default::default()
+        });
+        let Some(menu) = open else {
+            return trigger.into();
+        };
+        let mut body = column![container(
+            row![
+                bold("Anime4K", 13).width(Fill),
+                note(self.tr("Нагрузка на GPU", "GPU workload")).size(12)
+            ]
+            .align_y(Center)
+        )
+        .padding([7, 10])]
+        .spacing(2);
+        let source = v.streams.get(v.quality).and_then(|(q, _)| {
+            q.split(|c: char| !c.is_ascii_digit())
+                .find_map(|s| s.parse::<u32>().ok().filter(|n| (240..=4320).contains(n)))
+        });
+        let height = source.unwrap_or(1080);
+        let speed = if v.state.speed > 0. {
+            v.state.speed
+        } else {
+            1.
+        };
+        let output =
+            video::render_size(self.width, self.height, self.scale, self.video.cover, true).1;
+        let load = workload(height as f64, speed, output as f64);
+        let available = v.anime4k_available();
+        let mut actions = vec![];
+        for (i, mode) in modes.into_iter().enumerate() {
+            let selected = i == current;
+            let focused = menu.current == i && !selected;
+            let allowed = i == 0 || available;
+            let ink = if !allowed {
+                MUTED
+            } else if selected {
+                color!(0xacd7ff)
+            } else {
+                FG
+            };
+            let msg = if selected {
+                Msg::CloseMenu
+            } else {
+                Msg::Pick(Box::new(Msg::Video(Control::Preset(i))))
+            };
+            actions.push(if allowed { msg.clone() } else { Msg::CloseMenu });
+            let mark = if selected {
+                glyph("M5 12l5 5L20 7", ink, 14.)
+            } else {
+                space().width(14).into()
+            };
+            let estimate = if i == 0 || !allowed {
+                "—".to_string()
+            } else {
+                let n = format!("≈ {:.1}×", load[i]);
+                if self.en {
+                    n
+                } else {
+                    n.replace('.', ",")
+                }
+            };
+            body = body.push(
+                mouse_area(
+                    button(
+                        row![
+                            mark,
+                            text(mode).size(13).width(Fill),
+                            note(estimate).size(12)
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
+                    )
+                    .on_press_maybe(allowed.then_some(msg))
+                    .width(Fill)
+                    .padding([8, 10])
+                    .style(move |_, status| button::Style {
+                        background: Some(
+                            if selected {
+                                color!(0x1b3654)
+                            } else if focused || status == button::Status::Hovered {
+                                color!(0x303139)
+                            } else {
+                                Color::TRANSPARENT
+                            }
+                            .into(),
+                        ),
+                        text_color: ink,
+                        border: iced::border::rounded(9),
+                        ..Default::default()
+                    }),
+                )
+                .on_enter(Msg::Video(Control::Hint(i))),
+            );
+        }
+        let hint = if !available {
+            self.tr(
+                "Anime4K недоступен. Требуются поддержка OpenGL и файлы шейдеров.",
+                "Anime4K unavailable. OpenGL and shader files are required.",
+            )
+        } else {
+            match menu.current {
+                1 => self.tr(
+                    "Подчёркивает контуры и восстанавливает мелкие детали рисунка.",
+                    "Sharpens outlines and restores fine details.",
+                ),
+                2 => self.tr(
+                    "Смягчает резкие края и сохраняет плавные линии. Подходит для 720p.",
+                    "Softens edges and preserves smooth lines. Good for 720p.",
+                ),
+                3 => self.tr(
+                    "Восстанавливает текстуры и тонкие линии. Требует больше ресурсов видеокарты.",
+                    "Restores textures and thin lines with a more demanding GPU filter.",
+                ),
+                4 if output as f64 > height as f64 * 1.2 => self.tr(
+                    "Убирает шум и следы сжатия при увеличении старых записей.",
+                    "Reduces noise and compression artifacts when enlarging older footage.",
+                ),
+                4 => self.tr(
+                    "Для шумоподавления увеличьте окно или снизьте разрешение видео.",
+                    "Enlarge the window or lower the video resolution to enable denoising.",
+                ),
+                _ => self.tr(
+                    "Исходное видео. Выберите этот режим, если воспроизведение тормозит.",
+                    "Original video. Choose this if playback stutters.",
+                ),
+            }
+        };
+        let assumption = if source.is_none() {
+            self.tr("Расчёт для ", "Assuming ")
+        } else {
+            ""
+        };
+        let foot = format!(
+            "{assumption}{height}p · {speed}× · {}",
+            self.tr(
+                "Оценка для 16:9. За 1× приняты «Чёткие линии» в 1080p без увеличения.",
+                "16:9 estimate. 1× is Crisp lines at 1080p without scaling."
+            )
+        );
+        body = body.push(
+            container(
+                column![
+                    container(space())
+                        .width(Fill)
+                        .height(1)
+                        .style(|_| panel(color!(0x34353a), 0.)),
+                    container(text(hint).size(12).line_height(1.45)).height(55),
+                    note(foot).size(11)
+                ]
+                .spacing(7),
+            )
+            .padding([6, 10]),
+        );
+        let body = container(body)
+            .padding(10)
+            .width(Fill)
+            .style(|_| container::Style {
+                background: Some(color!(0x191a20, 0.985).into()),
+                border: iced::border::rounded(18)
+                    .width(1)
+                    .color(Color::WHITE.scale_alpha(0.13)),
+                shadow: Shadow {
+                    color: Color::BLACK.scale_alpha(0.5),
+                    offset: Vector::new(0., 12.),
+                    blur_radius: 32.,
+                },
+                ..Default::default()
+            });
+        trigger
+            .with_popup(Popup {
+                body: body.into(),
+                width: 318.,
+                actions,
+                current: menu.current,
+            })
+            .into()
+    }
+}
+
+// Relative convolution count from the original UpscalePicker. This is not GPU utilization.
+fn workload(height: f64, speed: f64, output: f64) -> [f64; 5] {
+    let mac = cfg!(target_os = "macos");
+    let scale = output / height;
+    let x2 = scale > 1.2;
+    let second = if scale > 2.4 {
+        (scale / 2.).powi(2).min(4.)
+    } else {
+        0.
+    };
+    let fast = 131. + if x2 { 131. } else { 0. } + second * 63.;
+    let upscale = if !x2 {
+        0.
+    } else if mac {
+        270.
+    } else {
+        534.
+    };
+    let detail = if mac {
+        270.
+    } else {
+        550. + if x2 { 524. } else { 131. }
+    } + upscale;
+    let last = second * if mac { 63. } else { 131. };
+    let denoise =
+        upscale + if mac { 63. } else { 131. } * if x2 { scale.min(2.).powi(2) } else { 1. };
+    [0., fast, fast, detail + last, denoise + last]
+        .map(|n| n * (height / 1080.).powi(2) * speed / 131.)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn estimates_follow_scale_and_speed() {
+        assert_eq!(video::PRESETS.len(), workload(720., 1., 1080.).len());
+        assert_eq!(workload(1080., 1., 1080.)[1], 1.);
+        assert_eq!(workload(1080., 2., 2160.)[1], 4.);
+        assert!(workload(720., 1., 2160.)[3] > workload(720., 1., 1080.)[3]);
+    }
+}

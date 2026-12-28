@@ -18,7 +18,8 @@ pub(crate) enum Menu {
     Release,
     Season,
     Quality,
-    Episode,
+    Voice,
+    Upscale,
     Speed,
 }
 impl Menu {
@@ -29,7 +30,8 @@ impl Menu {
             Menu::Release => "select-release",
             Menu::Season => "select-season",
             Menu::Quality => "select-quality",
-            Menu::Episode => "select-episode",
+            Menu::Voice => "select-voice",
+            Menu::Upscale => "select-upscale",
             Menu::Speed => "select-speed",
         })
     }
@@ -50,7 +52,7 @@ impl App {
         on_select: impl Fn(Choice<T>) -> Msg,
     ) -> Ui<'a> {
         use Menu::*;
-        let player = matches!(kind, Quality | Episode | Speed);
+        let player = matches!(kind, Quality | Voice | Speed);
         let label = match kind {
             Sort => self.tr("Сортировка", "Sort by"),
             Status => self.tr("Статус", "Status"),
@@ -66,7 +68,8 @@ impl App {
             Release => self.tr("Озвучка", "Voice track"),
             Season => self.tr("Сезон", "Season"),
             Quality => self.tr("Качество", "Quality"),
-            Episode => self.tr("Серия", "Episode"),
+            Voice => self.tr("Озвучка", "Voice track"),
+            Upscale => "Anime4K",
             Speed => self.tr("Скорость", "Speed"),
         };
         let value = selected
@@ -74,7 +77,15 @@ impl App {
             .map(|c| c.1.as_str())
             .filter(|v| !v.is_empty())
             .unwrap_or(label);
-        let limit = if player { 16 } else { 29 };
+        let limit = if player {
+            if self.width < 1120. {
+                11
+            } else {
+                16
+            }
+        } else {
+            29
+        };
         let caption = text(short(value, limit))
             .size(if player { 12 } else { 13 })
             .wrapping(text::Wrapping::None);
@@ -125,10 +136,10 @@ impl App {
         let Some(state) = state else {
             return trigger.into();
         };
-        let search = matches!(kind, Release | Episode) && options.len() >= 6;
+        let search = kind == Voice || kind == Release && options.len() >= 6;
         let query = state.query.trim().to_lowercase();
         let width = match kind {
-            Release => 320.,
+            Release | Voice => 320.,
             Sort => 216.,
             Status => 192.,
             _ => 178.,
@@ -253,9 +264,9 @@ impl App {
 
 pub(crate) struct Popup<'a> {
     pub body: Ui<'a>,
-    width: f32,
-    actions: Vec<Msg>,
-    current: usize,
+    pub(super) width: f32,
+    pub(super) actions: Vec<Msg>,
+    pub(super) current: usize,
 }
 
 struct Layer<'a, 'b> {

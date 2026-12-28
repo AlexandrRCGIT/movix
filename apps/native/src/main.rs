@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod focus;
 mod model;
+mod timeline;
 mod video;
 mod view;
 use iced::{
@@ -67,6 +68,8 @@ enum Msg {
     Page(Page),
     Back,
     Resize(Size),
+    Scale(f32),
+    ReadScale,
     NavFrame,
     ShowMenu(view::select::Menu, usize),
     MenuMove(usize),
@@ -139,6 +142,8 @@ struct App {
     tab_motion: Option<(Page, std::time::Instant)>,
     en: bool,
     width: f32,
+    height: f32,
+    scale: f32,
     queries: [String; 3],
     offset: usize,
     slide: usize,
@@ -207,12 +212,15 @@ impl App {
             )),
             torrent: Arc::new(TorrentManager::new(root.join("native-torrents"))),
             en: std::fs::read_to_string(root.join("native-locale")).is_ok_and(|s| s == "en"),
+            video: Video::new(&root),
             root,
             server,
             page: Page::Catalog,
             menu: None,
             tab_motion: None,
             width: initial_size().width,
+            height: initial_size().height,
+            scale: 1.,
             queries: Default::default(),
             offset: 0,
             slide: 0,
@@ -247,7 +255,7 @@ impl App {
             tracks: vec![],
             track: 0,
             find: String::new(),
-            video: Video::default(),
+
             error: None,
             files: None,
             torrent_loading: false,
@@ -272,6 +280,7 @@ impl App {
     }
     fn subscription(&self) -> Subscription<Msg> {
         let mut subs = vec![
+            window::open_events().map(|_| Msg::ReadScale),
             window::close_requests().map(|_| Msg::Close),
             window::resize_events().map(|(_, size)| Msg::Resize(size)),
             keyboard::listen().map(Msg::Key),
@@ -471,7 +480,9 @@ impl App {
             }
             Key::Character("k") if modifiers.command() => operation::focus("search"),
             Key::Character("o") if modifiers.command() && !self.video.open => Task::done(Msg::File),
-            k if self.video.open => video::shortcut(k, repeat),
+            k if self.video.open && !modifiers.command() && !modifiers.alt() => {
+                video::shortcut(k, repeat)
+            }
             _ => Task::none(),
         }
     }
@@ -544,7 +555,17 @@ impl App {
                     self.tab_motion = None
                 }
             }
-            Msg::Resize(size) => self.width = size.width,
+            Msg::Resize(size) => {
+                self.width = size.width;
+                self.height = size.height;
+                return self.update(Msg::ReadScale);
+            }
+            Msg::ReadScale => {
+                return window::oldest()
+                    .and_then(window::scale_factor)
+                    .map(Msg::Scale)
+            }
+            Msg::Scale(scale) => self.scale = scale,
             Msg::Language => {
                 self.en = !self.en;
                 let _ = std::fs::write(self.root.join("native-locale"), self.tr("ru", "en"));
@@ -643,6 +664,9 @@ impl App {
                 self.error = None;
                 self.data_info = false;
                 self.reveal = false;
+            }
+            Msg::Back if self.video.open && self.video.playlist => {
+                return self.control(Control::Playlist)
             }
             Msg::Back if self.video.full => return self.control(Control::Fullscreen),
             Msg::Back if self.video.open => return self.control(Control::Stop),

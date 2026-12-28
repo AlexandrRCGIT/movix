@@ -52,6 +52,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Remove-Item portable/playback-test.exe
           Copy-Item target/debug/movex-native.exe portable/AnimeView.exe
+          Copy-Item apps/desktop/src-tauri/resources/shaders portable/shaders -Recurse
+          if (!(Test-Path portable/shaders/anime4k/Anime4K_Restore_CNN_M.glsl)) { throw "Missing Anime4K" }
       - uses: actions/upload-artifact@v4
         with:
           name: AnimeView-Native-Windows-x64-test

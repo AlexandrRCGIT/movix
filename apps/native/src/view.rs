@@ -2,6 +2,7 @@ pub(crate) mod select;
 use select::Menu;
 mod catalog;
 mod detail;
+mod playback;
 mod profile;
 use super::*;
 use iced::{
@@ -300,6 +301,10 @@ impl App {
     }
     fn message(&self, e: &str) -> &'static str {
         match e {
+            "preferences" => self.tr(
+                "Не удалось сохранить настройки плеера.",
+                "Could not save player settings.",
+            ),
             "network" => self.tr(
                 "Сервер недоступен. Проверьте подключение.",
                 "Server unavailable. Check your connection.",

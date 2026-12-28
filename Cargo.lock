@@ -4563,6 +4563,7 @@ dependencies = [
  "async-trait",
  "axum",
  "bytemuck",
+ "glow",
  "keyring",
  "libloading 0.8.9",
  "librqbit",
@@ -4577,6 +4578,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
+ "windows-sys 0.61.2",
  "zstd",
 ]
 

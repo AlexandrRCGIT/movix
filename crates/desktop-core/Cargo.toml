@@ -22,7 +22,16 @@ librqbit = { version = "9.1", features = ["http-api", "tracing-subscriber-utils"
 librqbit-dualstack-sockets = "0.7"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+glow = "0.16"
 keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 axum = "0.8"

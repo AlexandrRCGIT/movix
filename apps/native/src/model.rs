@@ -1,9 +1,10 @@
+use crate::timeline::{Chapter, Chapters};
 use movex_desktop_core::{
     catalog_sync,
     providers::{anilibria::AniLibriaProvider, kodik, AnimeProvider},
 };
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::OnceLock};
 
 pub const PAGE_SIZE: usize = 24;
 pub fn list(v: &Value) -> &[Value] {
@@ -66,6 +67,7 @@ impl Filters {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Episode {
+    pub chapters: Chapters,
     pub label: String,
     pub preview: String,
     pub duration: f64,
@@ -183,6 +185,7 @@ pub fn tracks(detail: &Value, server: &str) -> Vec<Track> {
                     None
                 };
                 episodes.push(Episode {
+                    chapters: catalog_chapters(ep),
                     label: number(&ep["label"]),
                     preview: ep["preview"]
                         .as_str()
@@ -216,6 +219,64 @@ pub fn tracks(detail: &Value, server: &str) -> Vec<Track> {
     }
     tracks
 }
+fn catalog_chapters(ep: &Value) -> Chapters {
+    fn seconds(value: &Value) -> Option<f64> {
+        value.as_f64().or_else(|| value.as_str()?.parse().ok())
+    }
+
+    let range = |name: &str| {
+        let raw = &ep[name];
+        let start = seconds(&raw["start"]);
+        Chapter::new(
+            start,
+            seconds(&raw["stop"]).or_else(|| seconds(&raw["end"])),
+        )
+    };
+    Chapters {
+        opening: range("opening"),
+        ending: range("ending"),
+    }
+}
+
+fn anilibria() -> &'static AniLibriaProvider {
+    static PROVIDER: OnceLock<AniLibriaProvider> = OnceLock::new();
+    PROVIDER.get_or_init(AniLibriaProvider::new)
+}
+
+pub async fn episode_chapters(ep: Episode) -> Chapters {
+    let mut chapters = ep.chapters;
+    if ep.provider != "anilibria"
+        || ep.release.is_empty()
+        || ep.id.is_empty()
+        || chapters.complete()
+    {
+        return chapters;
+    }
+
+    let request = anilibria().title_bundle(&ep.release);
+    let Ok(Ok((details, episodes))) =
+        tokio::time::timeout(std::time::Duration::from_secs(12), request).await
+    else {
+        return chapters;
+    };
+    if details.summary.id != ep.release {
+        return chapters;
+    }
+    if let Some(skips) = episodes
+        .into_iter()
+        .find(|e| e.id == ep.id)
+        .and_then(|e| e.skips)
+    {
+        chapters.opening = chapters
+            .opening
+            .fill_missing(Chapter::new(skips.opening_start, skips.opening_end));
+        chapters.ending = chapters
+            .ending
+            .fill_missing(Chapter::new(skips.ending_start, skips.ending_end));
+    }
+    chapters
+}
+
 fn valid_path(path: &str) -> bool {
     let raw = path
         .split(['?', '#'])
@@ -244,7 +305,7 @@ pub async fn resolve(root: PathBuf, server: String, ep: Episode) -> Result<Strea
         }
         kodik::extract_m3u8_sources(&reqwest::Client::new(), &format!("{origin}{path}")).await?
     } else {
-        AniLibriaProvider::new()
+        anilibria()
             .get_stream_sources(&ep.release, ep.label.parse().unwrap_or(1), Some(&ep.id))
             .await?
     };
@@ -304,6 +365,29 @@ mod tests {
         assert_eq!(options[0].episodes[0].voice, "m");
         assert_eq!(options[1].episodes[0].path.as_deref(), Some("/video/film"));
     }
+    #[test]
+    fn tracks_keep_chapters_scoped_to_their_source_and_episode() {
+        let mut episode = json!({"available":true, "id":"a", "label":"1",
+            "opening":{"start":0,"stop":90},"ending":{"start":"1300", "end":"1390"}});
+        let mut source = json!({"provider":"anilibria","material_id":"release","available":true,
+            "seasons":[{"available":true, "label":"1", "episodes":[episode.clone()]}]});
+        episode["opening"] = json!({"start":50, "stop":19});
+        episode["ending"] = Value::Null;
+        episode["label"] = json!("2");
+        source["seasons"][0]["episodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(episode);
+        let tracks = tracks(&json!({"sources":[source]}), "");
+        let episodes = &tracks[0].episodes;
+        assert_eq!(episodes[0].chapters.skip(0., 1450.), Some((true, 90.)));
+        assert_eq!(
+            episodes[0].chapters.skip(1300., 1450.),
+            Some((false, 1390.))
+        );
+        assert_eq!(episodes[1].chapters, Chapters::default());
+    }
+
     #[test]
     fn library_does_not_store_remote_art_or_sources() {
         let summary = compact(
