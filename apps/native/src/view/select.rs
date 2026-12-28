@@ -228,12 +228,14 @@ impl App {
         let body = container(
             column![
                 heading,
-                scrollable(list)
-                    .id("select-list")
-                    .direction(scrollable::Direction::Vertical(
-                        scrollable::Scrollbar::new().width(4).scroller_width(4)
-                    ))
-                    .height(iced::Length::Shrink)
+                crate::motion::smooth(
+                    scrollable(list)
+                        .id("select-list")
+                        .direction(scrollable::Direction::Vertical(
+                            scrollable::Scrollbar::new().width(4).scroller_width(4)
+                        ))
+                        .height(iced::Length::Shrink)
+                )
             ]
             .spacing(5),
         )

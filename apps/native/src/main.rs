@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod focus;
 mod model;
+mod motion;
 mod timeline;
 mod video;
 mod view;
@@ -70,7 +71,7 @@ enum Msg {
     Resize(Size),
     Scale(f32),
     ReadScale,
-    NavFrame,
+    MotionFrame,
     ShowMenu(view::select::Menu, usize),
     MenuMove(usize),
     MenuQuery(String),
@@ -134,11 +135,19 @@ impl std::fmt::Debug for Msg {
     }
 }
 type Work = Task<Msg>;
+
+enum Artwork {
+    Loading,
+    Ready(Allocation, std::time::Instant),
+    Failed,
+}
+
 struct App {
     root: PathBuf,
     server: String,
     page: Page,
     menu: Option<view::select::Selection>,
+    motion: motion::Motion,
     tab_motion: Option<(Page, std::time::Instant)>,
     en: bool,
     width: f32,
@@ -157,7 +166,7 @@ struct App {
     status: catalog::Status,
     titles: Vec<Value>,
     meta: Value,
-    images: HashMap<String, Option<Allocation>>,
+    images: HashMap<String, Artwork>,
     cache: Arc<ImageCache>,
     profile: Value,
     queue: VecDeque<(String, Action)>,
@@ -217,6 +226,7 @@ impl App {
             server,
             page: Page::Catalog,
             menu: None,
+            motion: Default::default(),
             tab_motion: None,
             width: initial_size().width,
             height: initial_size().height,
@@ -286,8 +296,8 @@ impl App {
             keyboard::listen().map(Msg::Key),
             iced::time::every(Duration::from_secs(1800)).map(|_| Msg::Sync("auto")),
         ];
-        if self.tab_motion.is_some() {
-            subs.push(window::frames().map(|_| Msg::NavFrame))
+        if self.tab_motion.is_some() || self.motion.active() {
+            subs.push(window::frames().map(|_| Msg::MotionFrame))
         }
         if self.syncing {
             subs.push(iced::time::every(Duration::from_millis(450)).map(|_| Msg::Poll))
@@ -418,7 +428,7 @@ impl App {
                 continue;
             }
             let url = url.to_owned();
-            self.images.insert(url.clone(), None);
+            self.images.insert(url.clone(), Artwork::Loading);
             let cache = self.cache.clone();
             tasks.push(
                 Task::perform(
@@ -547,7 +557,8 @@ impl App {
                 }
             }
             Msg::Key(k) => return self.key(k),
-            Msg::NavFrame => {
+            Msg::MotionFrame => {
+                self.motion.finish_frame(std::time::Instant::now());
                 if self
                     .tab_motion
                     .is_some_and(|(_, time)| time.elapsed() >= Duration::from_millis(260))
@@ -720,7 +731,10 @@ impl App {
                 }
             }
             Msg::Slide(index) => self.slide = index,
-            Msg::Layout => self.list_mode = !self.list_mode,
+            Msg::Layout => {
+                self.list_mode = !self.list_mode;
+                self.motion.layout.to(self.list_mode);
+            }
             Msg::Filters => self.expanded = !self.expanded,
             Msg::Filter(i, v) => {
                 self.filters.choices[i] = v;
@@ -774,7 +788,7 @@ impl App {
                         self.offset = offset;
                         self.titles.clear();
                         self.images.retain(|k, h| {
-                            h.is_some()
+                            matches!(h, Artwork::Ready(..))
                                 && (self.selected["poster_url"] == k.as_str()
                                     || list(&v["titles"])
                                         .iter()
@@ -803,7 +817,10 @@ impl App {
             }
             Msg::Art(url, h) => {
                 if let Some(slot) = self.images.get_mut(&url) {
-                    *slot = h
+                    *slot = match h {
+                        Some(art) => Artwork::Ready(art, self.motion.artwork()),
+                        None => Artwork::Failed,
+                    };
                 }
             }
             Msg::Open(t, resume) => {

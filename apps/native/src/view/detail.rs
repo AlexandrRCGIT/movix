@@ -63,16 +63,7 @@ fn gradient<'a>(angle: f32, stops: &[(f32, Color)], radius: f32) -> Ui<'a> {
 
 impl App {
     fn detail_art<'a>(&self, urls: &[&str], radius: f32) -> Option<Ui<'a>> {
-        urls.iter()
-            .find_map(|url| self.images.get(*url)?.as_ref())
-            .map(|art| {
-                image(art.handle().clone())
-                    .width(Fill)
-                    .height(Fill)
-                    .content_fit(ContentFit::Cover)
-                    .border_radius(radius)
-                    .into()
-            })
+        self.artwork_view(urls, Fill, Fill, radius)
     }
 
     pub(super) fn card(&self) -> Ui<'_> {

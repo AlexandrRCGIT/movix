@@ -94,15 +94,14 @@ impl App {
     pub(super) fn poster<'a>(&self, t: &Value, w: f32) -> Ui<'a> {
         let h = (w / 0.705).round();
         let radius = if w < 100. { 9. } else { 15. };
-        if let Some(handle) = ["poster_url", "backdrop"]
-            .iter()
-            .find_map(|k| self.images.get(string(&t[*k]))?.as_ref())
-        {
-            image(handle.handle().clone())
+        let url = string(&t["poster_url"]);
+        if let Some(art) = self.artwork_view(&[url, string(&t["backdrop"])], w, h, radius) {
+            art
+        } else if matches!(self.images.get(url), Some(Artwork::Loading)) {
+            container(space())
                 .width(w)
                 .height(h)
-                .content_fit(ContentFit::Cover)
-                .border_radius(radius)
+                .style(move |_| panel(color!(0x25252b), radius))
                 .into()
         } else {
             container(glyph(
@@ -363,20 +362,13 @@ impl App {
             .width(Fill)
             .height(height)
             .style(|_| panel(color!(0x161b22), 24.))];
-        if let Some(h) = ["backdrop", "poster_url"]
-            .iter()
-            .find_map(|k| self.images.get(string(&t[*k]))?.as_ref())
-        {
-            hero = hero.push(
-                container(
-                    image(h.handle().clone())
-                        .width(0.78 * width)
-                        .height(height)
-                        .content_fit(ContentFit::Cover)
-                        .border_radius(24),
-                )
-                .align_right(Fill),
-            );
+        if let Some(art) = self.artwork_view(
+            &[string(&t["backdrop"]), string(&t["poster_url"])],
+            0.78 * width,
+            height,
+            24.,
+        ) {
+            hero = hero.push(container(art).align_right(Fill));
         }
         for shade in [bottom, left] {
             hero = hero.push(container(space()).width(Fill).height(Fill).style(move |_| {
@@ -446,11 +438,6 @@ impl App {
         .style(move |_, s| surface(CONTROL, ink, 12., s));
         let layout = |path: &str, list: bool| {
             let on = self.list_mode == list;
-            let bg = if on {
-                color!(0xffffff, 0.137)
-            } else {
-                Color::TRANSPARENT
-            };
             press(
                 container(glyph(path, if on { FG } else { MUTED }, 16.))
                     .center_x(37)
@@ -458,14 +445,27 @@ impl App {
             )
             .padding(0)
             .on_press_maybe((!on).then_some(Msg::Layout))
-            .style(move |_, s| surface(bg, FG, 9., s))
+            .style(|_, s| surface(Color::TRANSPARENT, FG, 9., s))
         };
-        let layouts = container(row![
-            layout(
-                "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
-                false
-            ),
-            layout("M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01", true)
+        let indicator = container(
+            container(space())
+                .width(37)
+                .height(29)
+                .style(|_| panel(Color::WHITE.scale_alpha(0.137), 9.)),
+        )
+        .padding(padding::left(
+            37. * self.motion.layout.value(self.list_mode),
+        ))
+        .width(74);
+        let layouts = container(stack![
+            indicator,
+            row![
+                layout(
+                    "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+                    false
+                ),
+                layout("M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01", true)
+            ]
         ])
         .padding(3)
         .style(|_| panel(CONTROL, 12.));
@@ -670,10 +670,8 @@ impl App {
         if self.syncing || self.status.error.is_some() || self.status.revision.is_none() {
             body = body.push(space().height(22)).push(self.sync_note());
         }
-        if self.status.revision.is_some() && self.titles.is_empty() {
-            let mut empty = column![note(if self.loading {
-                self.tr("Загружаем каталог…", "Loading…")
-            } else if active > 0 || !self.queries[0].is_empty() {
+        if !self.loading && self.status.revision.is_some() && self.titles.is_empty() {
+            let mut empty = column![note(if active > 0 || !self.queries[0].is_empty() {
                 self.tr("По этим условиям ничего нет", "No matches")
             } else {
                 self.tr("В каталоге пока нет тайтлов.", "The catalog is empty.")
@@ -696,6 +694,35 @@ impl App {
         };
         let w = ((width + gap) / cols as f32 - gap).floor();
         let mut grid = Column::new().spacing(vertical);
+        if self.loading && self.titles.is_empty() {
+            let block = |width: f32, height: f32, radius: f32| {
+                container(space())
+                    .width(width)
+                    .height(height)
+                    .style(move |_| panel(color!(0x222228), radius))
+            };
+            for _ in 0..if self.list_mode { 3 } else { 1 } {
+                let mut line = Row::new().spacing(gap);
+                for _ in 0..cols {
+                    let caption =
+                        column![block(w * 0.58, 14., 4.), block(w * 0.38, 11., 4.)].spacing(10);
+                    let placeholder: Ui = if self.list_mode {
+                        row![block(68., 96., 9.), caption]
+                            .spacing(16)
+                            .align_y(Center)
+                            .padding(8)
+                            .width(w)
+                            .into()
+                    } else {
+                        column![block(w, (w / 0.705).round(), 15.), caption]
+                            .spacing(14)
+                            .into()
+                    };
+                    line = line.push(placeholder);
+                }
+                grid = grid.push(line);
+            }
+        }
         for group in self.titles.chunks(cols) {
             let mut line = Row::new().spacing(gap);
             for t in group {

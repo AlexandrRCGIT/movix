@@ -37,22 +37,20 @@ impl App {
                 .width(12)
                 .height(12)
                 .style(|_| panel(Color::WHITE, 9.));
+            let t = self.motion.switch(setting, on);
             let track = container(thumb)
-                .padding(3)
+                .padding(iced::Padding::from(3).left(3. + 12. * t))
                 .width(30)
                 .height(18)
-                .align_x(if on {
-                    iced::alignment::Horizontal::Right
-                } else {
-                    iced::alignment::Horizontal::Left
-                })
                 .style(move |_| {
+                    let off = color!(0x555b64);
+                    let on = color!(0x2786ed);
                     panel(
-                        if on {
-                            color!(0x2786ed)
-                        } else {
-                            color!(0x555b64)
-                        },
+                        Color::from_rgb(
+                            off.r + (on.r - off.r) * t,
+                            off.g + (on.g - off.g) * t,
+                            off.b + (on.b - off.b) * t,
+                        ),
                         20.,
                     )
                 });

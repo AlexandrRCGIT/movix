@@ -1,0 +1,311 @@
+use crate::{video::Setting, Msg};
+use iced::{
+    advanced::{
+        layout, mouse, overlay, renderer,
+        widget::{tree, Operation, Tree},
+        Clipboard, Layout, Shell, Widget,
+    },
+    animation::Easing,
+    window, Animation, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
+};
+use std::time::{Duration, Instant};
+
+const FADE: Duration = Duration::from_millis(180);
+
+#[derive(Default)]
+pub struct Motion {
+    switches: [Transition; 3],
+    pub layout: Transition,
+    artwork_until: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct Transition(Option<Animation<bool>>);
+
+impl Transition {
+    pub fn to(&mut self, on: bool) {
+        self.0
+            .get_or_insert_with(|| {
+                Animation::new(!on)
+                    .duration(Duration::from_millis(160))
+                    .easing(Easing::EaseOutCubic)
+            })
+            .go_mut(on, Instant::now());
+    }
+
+    pub fn value(&self, on: bool) -> f32 {
+        self.0.as_ref().map_or(if on { 1. } else { 0. }, |a| {
+            a.interpolate(0., 1., Instant::now())
+        })
+    }
+}
+
+impl Motion {
+    pub fn toggle(&mut self, setting: Setting, on: bool) {
+        self.switches[setting as usize].to(on);
+    }
+    pub fn switch(&self, setting: Setting, on: bool) -> f32 {
+        self.switches[setting as usize].value(on)
+    }
+    pub fn artwork(&mut self) -> Instant {
+        let start = Instant::now();
+        self.artwork_until = Some(start + FADE);
+        start
+    }
+    pub fn active(&self) -> bool {
+        self.artwork_until.is_some()
+            || self.layout.0.is_some()
+            || self.switches.iter().any(|slot| slot.0.is_some())
+    }
+    pub fn finish_frame(&mut self, now: Instant) {
+        self.artwork_until = self.artwork_until.filter(|until| *until > now);
+        for slot in self.switches.iter_mut().chain([&mut self.layout]) {
+            if slot.0.as_ref().is_some_and(|a| !a.is_animating(now)) {
+                slot.0 = None;
+            }
+        }
+    }
+}
+
+pub fn opacity(start: Instant) -> f32 {
+    let t = (start.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.);
+    t * (2. - t)
+}
+
+// Only discrete wheel notches need easing. Pixel deltas already carry platform inertia.
+#[derive(Default)]
+struct Wheel {
+    pending: f32,
+    last: Option<Instant>,
+}
+impl Wheel {
+    fn push(&mut self, lines: f32, now: Instant) -> f32 {
+        if self.pending * lines < 0. {
+            self.pending = 0.;
+        }
+        let first = lines * 0.2;
+        self.pending += lines - first;
+        self.last.get_or_insert(now);
+        first
+    }
+    fn advance(&mut self, now: Instant) -> f32 {
+        let Some(last) = self.last else {
+            return 0.;
+        };
+        let dt = now.saturating_duration_since(last).as_secs_f32();
+        let before = self.pending;
+        self.pending *= (-dt / 0.038).exp();
+        if self.pending.abs() < 0.005 {
+            *self = Self::default();
+        } else {
+            self.last = Some(now.max(last));
+        }
+        before - self.pending
+    }
+}
+
+struct Smooth<'a>(Element<'a, Msg>);
+
+pub fn smooth<'a>(content: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+    Element::new(Smooth(content.into()))
+}
+
+fn wheel_event(y: f32) -> Event {
+    Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0., y },
+    })
+}
+
+impl Widget<Msg, Theme, Renderer> for Smooth<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Wheel>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(Wheel::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.0)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.children[0].diff(&self.0);
+    }
+    fn size(&self) -> Size<Length> {
+        self.0.as_widget().size()
+    }
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.0
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        r: &Renderer,
+        op: &mut dyn Operation,
+    ) {
+        self.0
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, r, op);
+    }
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        r: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Msg>,
+        viewport: &Rectangle,
+    ) {
+        let wheel = tree.state.downcast_mut::<Wheel>();
+        let child = self.0.as_widget_mut();
+        let state = &mut tree.children[0];
+        let first;
+        let mut event = event;
+        match event {
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x, y },
+            }) if *x == 0. && *y != 0. && cursor.is_over(layout.bounds()) => {
+                first = wheel_event(wheel.push(*y, Instant::now()));
+                event = &first;
+            }
+            Event::Window(window::Event::RedrawRequested(now)) if wheel.last.is_some() => {
+                let step = wheel.advance(*now);
+                if step != 0. {
+                    // A consumed scroll must not capture RedrawRequested for the rest of the window.
+                    let mut messages = Vec::new();
+                    let mut local = Shell::new(&mut messages);
+                    child.update(
+                        state,
+                        &wheel_event(step),
+                        layout,
+                        cursor,
+                        r,
+                        clipboard,
+                        &mut local,
+                        viewport,
+                    );
+                    if !local.is_event_captured() {
+                        *wheel = Wheel::default();
+                    }
+                    for msg in messages {
+                        shell.publish(msg);
+                    }
+                }
+            }
+            Event::Mouse(
+                mouse::Event::ButtonPressed(_)
+                | mouse::Event::WheelScrolled { .. }
+                | mouse::Event::CursorLeft,
+            )
+            | Event::Keyboard(_)
+            | Event::Touch(_)
+            | Event::Window(window::Event::Unfocused) => *wheel = Wheel::default(),
+            _ => {}
+        }
+        child.update(state, event, layout, cursor, r, clipboard, shell, viewport);
+        if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))
+            && !shell.is_event_captured()
+        {
+            *wheel = Wheel::default();
+        }
+        if wheel.last.is_some() {
+            shell.request_redraw();
+        }
+    }
+    fn draw(
+        &self,
+        tree: &Tree,
+        r: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.0
+            .as_widget()
+            .draw(&tree.children[0], r, theme, style, layout, cursor, viewport);
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        r: &Renderer,
+    ) -> mouse::Interaction {
+        self.0
+            .as_widget()
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, r)
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        r: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Msg, Theme, Renderer>> {
+        self.0
+            .as_widget_mut()
+            .overlay(&mut tree.children[0], layout, r, viewport, translation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_preserves_distance_and_stops_at_different_refresh_rates() {
+        for hz in [30., 60., 120., 144.] {
+            let start = Instant::now();
+            let mut wheel = Wheel::default();
+            let mut moved = wheel.push(-1., start);
+            for frame in 1..=90 {
+                let now = start + Duration::from_secs_f32(frame as f32 / hz);
+                if frame == 2 {
+                    moved += wheel.push(-2., now);
+                }
+                let step = wheel.advance(now);
+                assert!(step <= 0.);
+                moved += step;
+            }
+            assert!((moved + 3.).abs() < 0.00001);
+            assert!(wheel.last.is_none());
+        }
+    }
+
+    #[test]
+    fn reversing_wheel_discards_old_momentum() {
+        let start = Instant::now();
+        let mut wheel = Wheel::default();
+        wheel.push(4., start);
+        assert!(wheel.push(-1., start) < 0.);
+        assert!(wheel.advance(start + Duration::from_millis(16)) < 0.);
+    }
+
+    #[test]
+    fn switches_and_overlapping_loads_return_to_idle() {
+        let mut motion = Motion::default();
+        motion.toggle(Setting::Opening, true);
+        motion.layout.to(true);
+        assert_eq!(motion.switch(Setting::Ending, false), 0.);
+        motion.toggle(Setting::Opening, false);
+        let last = motion.artwork();
+        motion.finish_frame(last + Duration::from_millis(170));
+        assert!(motion.active());
+        motion.finish_frame(last + Duration::from_millis(250));
+        assert!(!motion.active());
+        assert_eq!(motion.switch(Setting::Opening, false), 0.);
+        assert_eq!(motion.layout.value(true), 1.);
+    }
+}

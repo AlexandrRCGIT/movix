@@ -354,6 +354,14 @@ impl App {
                     Fit => v.cover = !v.cover,
                     _ => unreachable!(),
                 }
+                if let Toggle(setting) = c {
+                    let on = match setting {
+                        Setting::Autoplay => v.prefs.autoplay,
+                        Setting::Opening => v.prefs.auto_opening,
+                        Setting::Ending => v.prefs.auto_ending,
+                    };
+                    self.motion.toggle(setting, on);
+                }
                 if v.persist(&self.root).is_err() {
                     if v.open {
                         v.notify(if self.en {

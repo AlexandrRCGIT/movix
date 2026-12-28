@@ -292,6 +292,41 @@ impl App {
         .style(|_| panel(color!(0x121216), 0.))
         .into()
     }
+    // Keep the existing fallback visible until the higher-priority image has faded in.
+    fn artwork_view(
+        &self,
+        urls: &[&str],
+        width: impl Into<iced::Length>,
+        height: impl Into<iced::Length>,
+        radius: f32,
+    ) -> Option<Ui<'static>> {
+        let (width, height) = (width.into(), height.into());
+        let mut available = urls.iter().filter_map(|url| match self.images.get(*url)? {
+            Artwork::Ready(art, start) => Some((art, start)),
+            _ => None,
+        });
+        let (art, start) = available.next()?;
+        let layer = |a: &Allocation| {
+            image(a.handle().clone())
+                .width(width)
+                .height(height)
+                .content_fit(ContentFit::Cover)
+                .border_radius(radius)
+        };
+        let opacity = motion::opacity(*start);
+        if opacity >= 1. {
+            return Some(layer(art).into());
+        }
+        let base: Ui = match available.next() {
+            Some((other, time)) => layer(other).opacity(motion::opacity(*time)).into(),
+            None => container(space())
+                .width(width)
+                .height(height)
+                .style(move |_| panel(color!(0x25252b), radius))
+                .into(),
+        };
+        Some(iced::widget::stack![base, layer(art).opacity(opacity)].into())
+    }
     fn name<'a>(&self, t: &'a Value) -> &'a str {
         if self.en && !string(&t["title_en"]).is_empty() {
             string(&t["title_en"])
@@ -370,7 +405,7 @@ impl App {
                     .into(),
                 None => space().width(Fill).height(Fill).into(),
             };
-            let modal = container(
+            let modal = container(motion::smooth(
                 scrollable(
                     content
                         .push(self.account_view())
@@ -378,7 +413,7 @@ impl App {
                         .max_width(392),
                 )
                 .width(404),
-            )
+            ))
             .center(Fill)
             .padding(16);
             return iced::widget::stack![
@@ -406,29 +441,31 @@ impl App {
         };
         column![
             self.header(),
-            scrollable(
-                container(content)
-                    .padding(iced::Padding {
-                        top: 0.,
-                        bottom: 44.,
-                        left: margin,
-                        right: margin
-                    })
-                    .width(Fill)
+            motion::smooth(
+                scrollable(
+                    container(content)
+                        .padding(iced::Padding {
+                            top: 0.,
+                            bottom: 44.,
+                            left: margin,
+                            right: margin
+                        })
+                        .width(Fill)
+                )
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new().width(5).scroller_width(5)
+                ))
+                .style(|theme, s| {
+                    let mut v = scrollable::default(theme, s);
+                    v.vertical_rail.background = None;
+                    v.vertical_rail.scroller.background = Color::WHITE.scale_alpha(0.18).into();
+                    v.vertical_rail.scroller.border = iced::border::rounded(4);
+                    v
+                })
+                .id("main")
+                .height(Fill)
+                .width(Fill)
             )
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(5).scroller_width(5)
-            ))
-            .style(|theme, s| {
-                let mut v = scrollable::default(theme, s);
-                v.vertical_rail.background = None;
-                v.vertical_rail.scroller.background = Color::WHITE.scale_alpha(0.18).into();
-                v.vertical_rail.scroller.border = iced::border::rounded(4);
-                v
-            })
-            .id("main")
-            .height(Fill)
-            .width(Fill)
         ]
         .height(Fill)
         .into()
