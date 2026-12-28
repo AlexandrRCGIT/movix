@@ -642,7 +642,8 @@ impl App {
             container(
                 scrollable(container(genres.wrap()).padding(padding::right(14))).id("genre-list"),
             )
-            .max_height(260)
+            // Reserve room for the header, facets, action and outer margins.
+            .max_height((self.height - 66. - 394. - 32.).clamp(110., 260.))
             .into()
         } else {
             note(self.tr("Жанры не найдены", "No genres found")).into()
@@ -687,6 +688,7 @@ impl App {
         ]
         .spacing(10);
         container(sheet)
+            .id("filter-panel")
             .width(Fill)
             .padding(20)
             .style(|_| panel(SHEET, 20.))
@@ -808,7 +810,9 @@ impl App {
                     .push(space().height(16))
                     .push(self.personal(r, true, true));
             }
-            body = body.push(motion::fold(promo, 1. - reveal, !self.expanded));
+            body = body.push(
+                container(motion::fold(promo, 1. - reveal, !self.expanded)).id("catalog-promo"),
+            );
         }
         body = body
             .push(space().height(28))

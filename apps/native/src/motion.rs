@@ -22,9 +22,15 @@ pub struct Spring {
     pub open: bool,
 }
 
+const OPEN_DURATION: Duration = Duration::from_millis(310);
+
 impl Spring {
     fn duration(&self) -> Duration {
-        Duration::from_millis(if self.open { 310 } else { 175 })
+        if self.open {
+            OPEN_DURATION
+        } else {
+            Duration::from_millis(175)
+        }
     }
     fn at(&self, now: Instant) -> f32 {
         let target = if self.open { 1. } else { 0. };
@@ -264,6 +270,81 @@ impl Operation for GenreScroll {
     }
 }
 
+#[derive(Default)]
+struct PageScroll {
+    wheel: Wheel,
+    expanded: bool,
+    center: Option<(Instant, f32)>,
+}
+
+impl PageScroll {
+    fn should_center(&mut self, expanded: bool, event: &Event) -> bool {
+        let opening = expanded && !self.expanded;
+        if self.expanded != expanded {
+            self.wheel = Wheel::default();
+            self.center = None;
+            self.expanded = expanded;
+        }
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
+            | Event::Keyboard(iced::keyboard::Event::KeyPressed { .. })
+            | Event::Touch(_)
+            | Event::Window(window::Event::Unfocused) => {
+                self.center = None;
+                false
+            }
+            _ => {
+                opening
+                    || (self.center.is_some()
+                        && matches!(event, Event::Window(window::Event::RedrawRequested(_))))
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct FilterBounds {
+    offset: f32,
+    promo: f32,
+    panel: Option<Rectangle>,
+}
+
+impl FilterBounds {
+    fn target(&self, viewport: Rectangle) -> Option<f32> {
+        // The banner above the filters is collapsing during the same transition.
+        Some((self.panel?.center_y() - self.promo - viewport.center_y()).max(0.))
+    }
+}
+
+impl Operation for FilterBounds {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+        if self.panel.is_none() {
+            visit(self);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        _: Rectangle,
+        _: Rectangle,
+        translation: Vector,
+        _: &mut dyn scrollable::Scrollable,
+    ) {
+        if id == Some(&Id::new("main")) {
+            self.offset = translation.y;
+        }
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&Id::new("catalog-promo")) {
+            self.promo = bounds.height;
+        } else if id == Some(&Id::new("filter-panel")) {
+            self.panel = Some(bounds);
+        }
+    }
+}
+
 struct Smooth<'a>(Element<'a, Msg>, bool);
 
 pub fn smooth<'a>(content: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
@@ -282,10 +363,10 @@ fn wheel_event(y: f32) -> Event {
 
 impl Widget<Msg, Theme, Renderer> for Smooth<'_> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Wheel>()
+        tree::Tag::of::<PageScroll>()
     }
     fn state(&self) -> tree::State {
-        tree::State::new(Wheel::default())
+        tree::State::new(PageScroll::default())
     }
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.0)]
@@ -328,9 +409,37 @@ impl Widget<Msg, Theme, Renderer> for Smooth<'_> {
         shell: &mut Shell<'_, Msg>,
         viewport: &Rectangle,
     ) {
-        let wheel = tree.state.downcast_mut::<Wheel>();
+        let page = tree.state.downcast_mut::<PageScroll>();
         let child = self.0.as_widget_mut();
         let state = &mut tree.children[0];
+        if page.should_center(self.1, event) {
+            let mut bounds = FilterBounds::default();
+            child.operate(state, layout, r, &mut bounds);
+            if let Some(target) = bounds.target(layout.bounds()) {
+                let (start, from) = *page
+                    .center
+                    .get_or_insert_with(|| (Instant::now(), bounds.offset));
+                let t = (start.elapsed().as_secs_f32() / OPEN_DURATION.as_secs_f32()).min(1.);
+                let y = from + (target - from) * t * t * (3. - 2. * t);
+                let mut scroll = scrollable::scroll_by::<()>(
+                    Id::new("main"),
+                    scrollable::AbsoluteOffset {
+                        x: 0.,
+                        y: y - bounds.offset,
+                    },
+                );
+                child.operate(state, layout, r, &mut scroll);
+                if t < 1. {
+                    shell.request_redraw();
+                } else {
+                    page.center = None;
+                }
+            } else {
+                page.center = None;
+            }
+        }
+
+        let wheel = &mut page.wheel;
         let mut scroll_genres = |dy| {
             if !self.1 || !cursor.is_over(layout.bounds()) {
                 return false;
@@ -460,6 +569,39 @@ impl Widget<Msg, Theme, Renderer> for Smooth<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_target_excludes_collapsing_banner_and_header() {
+        let viewport = Rectangle {
+            y: 66.,
+            height: 574.,
+            ..Rectangle::default()
+        };
+        for promo in [280., 120., 0.] {
+            let bounds = FilterBounds {
+                promo,
+                panel: Some(Rectangle {
+                    y: 199. + promo,
+                    height: 530.,
+                    ..Rectangle::default()
+                }),
+                ..FilterBounds::default()
+            };
+            assert_eq!(bounds.target(viewport), Some(111.));
+        }
+    }
+
+    #[test]
+    fn manual_scroll_cancels_centering_until_reopened() {
+        let mut page = PageScroll::default();
+        let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+        assert!(page.should_center(true, &redraw));
+        page.center = Some((Instant::now(), 50.));
+        assert!(!page.should_center(true, &wheel_event(1.)));
+        assert!(!page.should_center(true, &redraw));
+        assert!(!page.should_center(false, &redraw));
+        assert!(page.should_center(true, &redraw));
+    }
 
     #[test]
     fn wheel_preserves_distance_and_stops_at_different_refresh_rates() {
