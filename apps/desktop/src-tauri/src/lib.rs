@@ -1,3 +1,5 @@
+mod catalog_store;
+mod catalog_sync;
 mod image_cache;
 mod player;
 mod providers;
@@ -84,12 +86,13 @@ async fn get_stream_sources(
     state: State<'_, AppCoreState>,
     title_id: String,
     episode_number: u32,
+    episode_id: Option<String>,
     session_id: u64,
 ) -> Result<Vec<StreamSource>, String> {
     let mut stopped = state.stopped.subscribe();
     tokio::select! {
         _ = stopped.wait_for(|id| *id >= session_id) => Err("Cancelled".into()),
-        result = state.provider.get_stream_sources(&title_id,episode_number) => result,
+        result = state.provider.get_stream_sources(&title_id,episode_number,episode_id.as_deref()) => result,
     }
 }
 
@@ -728,6 +731,12 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
+            catalog_sync::catalog_status,
+            catalog_sync::catalog_sync,
+            catalog_sync::catalog_origin,
+            catalog_sync::catalog_title,
+            catalog_sync::catalog_page,
+            catalog_sync::catalog_resolve,
             search_anime,
             discovery_page,
             title_bundle,

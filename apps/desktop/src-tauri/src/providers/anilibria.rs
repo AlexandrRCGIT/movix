@@ -284,6 +284,7 @@ impl AnimeProvider for AniLibriaProvider {
         &self,
         title_id: &str,
         episode_number: u32,
+        episode_id: Option<&str>,
     ) -> Result<Vec<StreamSource>, String> {
         let r = self.release(title_id).await?;
 
@@ -292,7 +293,10 @@ impl AnimeProvider for AniLibriaProvider {
             .episodes
             .unwrap_or_default()
             .into_iter()
-            .find(|e| (e.ordinal.round().max(1.0) as u32) == episode_number)
+            .find(|e| match episode_id {
+                Some(id) => e.id == id,
+                None => (e.ordinal.round().max(1.0) as u32) == episode_number,
+            })
         {
             for (quality, url_opt) in [
                 ("1080p", ep.hls_1080),

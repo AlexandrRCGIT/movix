@@ -421,7 +421,7 @@ export function PlayerOverlay({
     voiceovers.some(v => v.id === "anilibria") ? (
       <button type="button" className="shrink-0 rounded-full bg-white px-4 py-2 text-xs font-semibold text-black cursor-pointer"
         onClick={() => transitionTo(() => onChangeVoiceover("anilibria"))}>
-        AniLibria · {labels.episode} {episode.number}
+        AniLibria · {labels.episode} {episode.label ?? episode.number}
       </button>
     ) : null;
 
@@ -462,7 +462,7 @@ export function PlayerOverlay({
               {titleName}
             </h1>
             <span className="text-[13px] text-dark-on-surface-variant shrink-0 truncate max-w-[260px]">
-              {labels.episode} {episode.number}
+              {labels.episode} {episode.label ?? episode.number}
               {episode.name ? ` • ${episode.name}` : ""}
             </span>
           </div>
@@ -537,7 +537,7 @@ export function PlayerOverlay({
             >
               {!revealed && <>
                 <span className="text-xs font-semibold tracking-widest uppercase text-blue-300">
-                  {labels.episode} {episode.number}
+                  {labels.episode} {episode.label ?? episode.number}
                 </span>
                 <strong className="line-clamp-2 text-3xl tracking-tight">{episode.name || titleName}</strong>
               </>}

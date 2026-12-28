@@ -15,15 +15,17 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
 movex-shared = { path = "../../../crates/shared" }
-rusqlite = { version = "0.32", features = ["bundled"] }
-zstd = "0.13"
-tempfile = "3"
 tauri = { version = "2", features = ["macos-private-api"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 async-trait = "0.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+zstd = "0.13"
+sha2 = "0.10"
+rand = "0.8"
+tempfile = "3"
 reqwest = { version = "0.12", features = ["json"] }
 libloading = "0.8"
 librqbit = { version = "9.1", features = ["http-api", "tracing-subscriber-utils"] }
@@ -33,3 +35,6 @@ librqbit-dualstack-sockets = "0.7"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSColor"] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+
+[dev-dependencies]
+axum = "0.8"

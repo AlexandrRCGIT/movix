@@ -20,6 +20,8 @@ export interface TitleSummary {
 }
 
 export interface TitleDetails {
+  release_id?: string;
+  metadata?: string[];
   banner_url?: string | null;
   summary: TitleSummary;
   description: string | null;
@@ -36,6 +38,10 @@ export interface SkipTimestamps {
 }
 
 export interface Episode {
+  season?: string;
+  label?: string;
+  catalog_server?: string;
+  source_episode_id?: string;
   id: string;
   number: number;
   name: string | null;
@@ -50,9 +56,9 @@ export interface Episode {
 export interface TorrentRelease {
   id: number;
   label: string;
-  magnet: string;
+  magnet?: string;
   size: number;
-  seeders: number;
+  seeders?: number;
   quality: string;
   codec: string;
   description: string | null;
