@@ -1,0 +1,12 @@
+# Only inputs used by the API build may enter the Docker context.
+**
+!Cargo.toml
+!Cargo.lock
+!apps/server/Cargo.toml
+!apps/server/src/**
+!apps/desktop/src-tauri/Cargo.toml
+!crates/**
+!migrations/**
+**/.env*
+**/.movex
+**/target

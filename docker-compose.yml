@@ -1,45 +1,66 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: movex-postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-movex}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-movex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./infra/init-env.sh first}
       POSTGRES_DB: ${POSTGRES_DB:-movex}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - movex_pg_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-movex} -d ${POSTGRES_DB:-movex}"]
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
 
   server:
     build:
       context: .
       dockerfile: apps/server/Dockerfile
-    container_name: movex-server
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-movex}:${POSTGRES_PASSWORD:-movex}@postgres:5432/${POSTGRES_DB:-movex}
-      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-in-production}
+      DATABASE_URL: postgres://${POSTGRES_USER:-movex}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-movex}
+      JWT_SECRET: ${JWT_SECRET:?Run ./infra/init-env.sh first}
       KODIK_API_TOKEN: ${KODIK_API_TOKEN:-}
       KODIK_API_BASE: ${KODIK_API_BASE:-}
       KODIK_PLAYER_BASE: ${KODIK_PLAYER_BASE:-}
-      SERVER_HOST: 0.0.0.0
-      SERVER_PORT: 8080
-      RUST_LOG: ${RUST_LOG:-movex_server=debug,tower_http=info}
+      MOVEX_ENV: ${MOVEX_ENV:-local}
+      MOVEX_CORS_ORIGINS: ${MOVEX_CORS_ORIGINS:-}
+      MOVEX_PUBLIC_BASE: ${MOVEX_PUBLIC_BASE:-http://localhost:${SERVER_PORT:-8080}}
+      MOVEX_CATALOG_DIR: /app/.movex
+      MOVEX_IMAGE_HOSTS: ${MOVEX_IMAGE_HOSTS:-aniliberty.top,anilibria.top,anilibria.tv,shikimori.io,shikimori.one,shikimori.me,st.kp.yandex.net,avatars.mds.yandex.net,i.kodikres.com}
+      MOVEX_IMAGE_CACHE_BYTES: ${MOVEX_IMAGE_CACHE_BYTES:-53687091200}
+      RUST_LOG: ${RUST_LOG:-movex_server=info,tower_http=warn}
     ports:
-      - "${SERVER_PORT:-8080}:8080"
+      - "127.0.0.1:${SERVER_PORT:-8080}:8080"
     volumes:
       - movex_catalog:/app/.movex
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  caddy:
+    profiles: [tls]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - movex_caddy_data:/data
+      - movex_caddy_config:/config
 
 volumes:
   movex_pg_data:
   movex_catalog:
+  movex_caddy_data:
+  movex_caddy_config:
