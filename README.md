@@ -15,6 +15,12 @@ docker compose up -d --build
 ```
 Проверка: `curl http://localhost:8080/health` -> `{"status":"ok"}`.
 
+## Локальный запуск с Kodik на Windows
+
+Укажите `KODIK_API_TOKEN` в локальном `.env` в корне проекта. Для первой сборки выполните `cargo build -p movex-server`, затем `npm run build` из `apps/desktop` и `cargo build --release -p movex-desktop --features custom-protocol` из корня. Поместите `libmpv-2.dll` рядом с клиентом в `target/release`.
+
+Открывайте `MoveX.cmd`. Если сервер на порту 8080 уже доступен, клиент использует его. Иначе запускается `movex-server --kodik-only` на 127.0.0.1:8080 без PostgreSQL. Этот режим предоставляет только проверку связи и поиск в Kodik. Сервер работает в фоне до завершения процесса или перезагрузки. Для библиотеки и комнат используйте полный сервер. Адрес клиента по умолчанию — `http://localhost:8080`.
+
 ## Запуск Desktop-клиента (macOS)
 Требуются Node.js, Rust (`rustup`) и (для следующих этапов плеера) `mpv` (`brew install mpv`).
 ```bash

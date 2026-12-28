@@ -30,11 +30,16 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-movex}:${POSTGRES_PASSWORD:-movex}@postgres:5432/${POSTGRES_DB:-movex}
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-in-production}
       KODIK_API_TOKEN: ${KODIK_API_TOKEN:-}
+      KODIK_API_BASE: ${KODIK_API_BASE:-}
+      KODIK_PLAYER_BASE: ${KODIK_PLAYER_BASE:-}
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: 8080
       RUST_LOG: ${RUST_LOG:-movex_server=debug,tower_http=info}
     ports:
       - "${SERVER_PORT:-8080}:8080"
+    volumes:
+      - movex_catalog:/app/.movex
 
 volumes:
   movex_pg_data:
+  movex_catalog:

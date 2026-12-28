@@ -1,0 +1,125 @@
+begin controls m3u8
+clock_ms 0.600
+visible m3u8 3058.75 3054.18 3085.43 0 d3d11va 1920 1080 1
+clock_ms 0.800
+button 1 159.40 3.40
+button 0 38.14 2.40
+clock_ms 0.700
+button 1 37.84 2.50
+button 0 18.49 3.10
+clock_ms 0.700
+button 1 29.92 2.40
+button 0 36.09 3.20
+clock_ms 0.700
+button 1 51.45 2.70
+button 0 38.09 2.70
+clock_ms 0.800
+button 1 51.77 2.50
+button 0 38.02 2.40
+clock_ms 0.800
+button 1 43.15 3.10
+button 0 37.79 2.40
+clock_ms 0.800
+button 1 44.52 2.70
+button 0 37.74 2.90
+clock_ms 0.700
+button 1 37.55 2.70
+button 0 43.61 2.80
+clock_ms 0.800
+button 1 51.33 2.40
+button 0 24.42 3.70
+clock_ms 0.700
+button 1 31.02 2.80
+button 0 42.64 3.50
+clock_ms 0.700
+button 1 39.66 3.00
+button 0 51.43 2.60
+clock_ms 0.800
+button 1 54.56 3.10
+button 0 42.92 2.60
+clock_ms 0.700
+button 1 51.10 2.50
+button 0 37.47 2.80
+clock_ms 0.900
+button 1 37.66 2.20
+button 0 22.35 2.90
+clock_ms 0.800
+button 1 28.73 2.90
+button 0 11.52 2.80
+clock_ms 0.700
+button 1 51.37 2.60
+button 0 38.01 2.70
+clock_ms 0.700
+button 1 23.99 2.80
+button 0 51.36 2.60
+clock_ms 0.700
+button 1 36.00 3.10
+button 0 51.22 2.40
+clock_ms 0.800
+button 1 51.34 2.00
+button 0 44.09 2.60
+clock_ms 0.700
+button 1 29.82 2.90
+button 0 30.94 3.10
+button 1 38.03 2.60
+clock_ms 0.800
+seek far 100 906.26 2500 6.421 66.709
+seek near 101 144.81 2525 100.021 5.717
+clock_ms 0.700
+seek far 128 890.37 3200 101.021 6.123
+seek near 129 75.38 3225 128.021 5.717
+clock_ms 0.800
+seek far 156 877.39 3900 129.021 6.120
+seek near 157 90.19 3925 156.021 5.717
+clock_ms 0.700
+seek far 184 864.04 4600 157.021 5.419
+seek near 185 130.34 4625 184.021 5.717
+clock_ms 0.700
+seek far 212 890.40 5300 185.021 6.080
+seek near 213 63.20 5325 212.021 5.717
+clock_ms 0.800
+seek far 240 851.03 6000 213.021 5.419
+seek near 241 90.51 6025 240.021 5.717
+clock_ms 0.700
+seek far 268 897.07 6700 241.021 5.419
+seek near 269 143.61 6725 268.021 5.717
+clock_ms 0.700
+seek far 296 885.38 7400 269.021 6.080
+seek near 297 83.11 7425 296.021 5.717
+clock_ms 0.700
+seek far 324 894.17 8100 297.021 5.419
+seek near 325 133.76 8125 324.021 5.717
+clock_ms 0.800
+seek far 352 863.66 8800 325.021 6.040
+seek near 353 148.81 8825 352.021 5.717
+clock_ms 0.800
+seek far 380 908.49 9500 353.021 6.123
+seek near 381 76.79 9525 380.021 5.717
+clock_ms 0.900
+seek far 408 876.52 10200 381.021 6.000
+seek near 409 81.66 10225 408.021 5.717
+clock_ms 0.800
+seek far 436 905.96 10900 409.021 5.419
+seek near 437 170.08 10925 436.021 5.717
+clock_ms 0.800
+seek far 464 890.44 11600 437.021 6.123
+seek near 465 89.88 11625 464.021 5.717
+clock_ms 0.800
+seek far 492 877.37 12300 465.021 6.040
+seek near 493 76.26 12325 492.021 5.717
+clock_ms 0.700
+seek far 520 917.17 13000 493.021 6.040
+seek near 521 156.82 13025 520.021 5.717
+clock_ms 0.800
+seek far 548 895.94 13700 521.021 6.123
+seek near 549 70.64 13725 548.021 5.717
+clock_ms 0.700
+seek far 576 888.18 14400 549.021 6.000
+seek near 577 89.84 14425 576.021 5.717
+clock_ms 0.800
+seek far 604 892.69 15100 577.021 6.000
+seek near 605 153.64 15125 604.021 5.717
+clock_ms 0.700
+seek far 632 894.23 15800 605.021 6.123
+seek near 633 76.96 15825 632.021 5.717
+done

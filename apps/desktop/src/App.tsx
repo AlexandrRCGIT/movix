@@ -1,9 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { transitionView, useSelectionTrack } from "./components/motion";
+import { useSmoothScroll } from "./components/useSmoothScroll";
+import { MenuSelect } from "./components/MenuSelect";
+import { EpisodeSearch, searchEpisodes } from "./components/EpisodeSearch";
+import { episodePath, playerOrigin } from "./kodikUrl";
+import { mergeTitles, readLibrary, storeLibrary, useDiscovery } from "./components/useDiscovery";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Bookmark,
   History,
   LayoutGrid,
+  Mic,
   Play,
   Search,
   Settings,
@@ -14,7 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { dictionaries, type Locale } from "./i18n";
-import { cachedImageUrl } from "./imageCache";
+import { Artwork } from "./components/Artwork";
 import { PlayerOverlay, type VoiceoverOption } from "./components/PlayerOverlay";
 import { CatalogDiscoveryView } from "./components/CatalogDiscoveryView";
 import type {
@@ -40,7 +47,11 @@ function loadFavorites(): Set<string> {
   }
 }
 
+// Each new Kodik response has new material objects and can change the origin.
+const episodeCache = new WeakMap<KodikResult, Episode[]>();
+
 export function App() {
+  useSmoothScroll();
   const [locale, setLocale] = useState<Locale>("ru");
   const t = dictionaries[locale];
 
@@ -58,12 +69,13 @@ export function App() {
   } | null>(null);
   const [cacheClearedMsg, setCacheClearedMsg] = useState(false);
 
-  const [titles, setTitles] = useState<TitleSummary[]>([]);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
+  const opening = useRef(0);
+  const [openingId, setOpeningId] = useState<string | null>(null);
   const [selectedTitle, setSelectedTitle] = useState<TitleDetails | null>(null);
+  const [episodeQuery, setEpisodeQuery] = useState("");
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [sourceTab, setSourceTab] = useState<"anilibria" | "kodik" | "torrent">("anilibria");
   const [torrents, setTorrents] = useState<TorrentRelease[]>([]);
@@ -76,25 +88,57 @@ export function App() {
   } | null>(null);
   const [kodikResults, setKodikResults] = useState<KodikResult[]>([]);
   const [kodikLoading, setKodikLoading] = useState(false);
-  const [kodikError, setKodikError] = useState<string | null>(null);
+  const [kodikError, setKodikError] = useState<"kodikOffline" | "kodikNotConfigured" | "kodikFailed" | null>(null);
   const [selectedKodikId, setSelectedKodikId] = useState<string>("");
-  const [playingEpisode, setPlayingEpisode] = useState<Episode | null>(null);
+  const [playingEpisode, updateEpisode] = useState<Episode | null>(null);
+  const [actionAt, setActionAt] = useState(0);
+  const returnScroll = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (!playingEpisode && returnScroll.current !== null) {
+      window.scrollTo({ top: returnScroll.current, behavior: "instant" });
+      returnScroll.current = null;
+    }
+  }, [playingEpisode]);
+  const setPlayingEpisode = (ep: Episode | null, at = performance.now()) => {
+    if (!playingEpisode && ep) returnScroll.current = window.scrollY;
+    setActionAt(at);
+    updateEpisode(ep);
+  };
   const [roomCode, setRoomCode] = useState("");
 
-  const toggleFavorite = (id: string) => {
-    setFavorites((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      localStorage.setItem("movex_favorites", JSON.stringify(Array.from(next)));
-      return next;
-    });
+  const [catalogServer, setCatalogServer] = useState(serverUrl.trim());
+  const deferredSearch = useDeferredValue(searchQuery.trim());
+  const query = tab === "catalog" ? deferredSearch : "";
+  const catalog = useDiscovery(query, catalogServer);
+  const navTrack = useSelectionTrack(playingEpisode ? "player" : selectedTitle ? "detail" : tab, locale);
+  const providerTrack = useSelectionTrack(!playingEpisode && selectedTitle ? selectedTitle.summary.id + sourceTab : "", locale);
+  const [saved, setSaved] = useState(() => readLibrary("movex_bookmarks"));
+  const [history, setHistory] = useState(() => readLibrary("movex_history"));
+  const preferences = useMemo(() =>
+    mergeTitles(saved, history, catalog.all.filter(t => favorites.has(t.id))),
+    [saved, history, catalog.all, favorites]);
+  const toggleFavorite = (item: TitleSummary) => {
+    const next = new Set(favorites);
+    const list = saved.filter(t => t.id !== item.id);
+    if (next.has(item.id)) next.delete(item.id);
+    else { next.add(item.id); list.unshift(item); }
+    setFavorites(next);
+    setSaved(list);
+    storeLibrary("movex_bookmarks", list);
+    localStorage.setItem("movex_favorites", JSON.stringify([...next]));
+  };
+  const remember = (item: TitleSummary) => {
+    const list = mergeTitles([item],history).slice(0,100);
+    setHistory(list);
+    storeLibrary("movex_history", list);
   };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        ++opening.current;
+        setOpeningId(null);
         setSelectedTitle(null);
         setTab("catalog");
         requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -104,30 +148,7 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const loadLatest = async (overrideQuery?: string) => {
-    const q = overrideQuery !== undefined ? overrideQuery : searchQuery;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await invoke<TitleSummary[]>("search_anime", {
-        query: q.trim() || null,
-      });
-      setTitles(res);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const resetSearch = () => {
-    setSearchQuery("");
-    loadLatest("");
-  };
-
-  useEffect(() => {
-    loadLatest();
-  }, []);
+  const resetSearch = () => { setSearchQuery(""); setError(null); };
 
   const refreshCacheStats = async () => {
     try {
@@ -170,6 +191,7 @@ export function App() {
   };
 
   const openTorrentLink = async (url: string, fallbackMagnet?: string) => {
+    const started = performance.now();
     setTorrentLoading(true);
     setTorrentError(null);
     try {
@@ -188,7 +210,7 @@ export function App() {
           duration_sec: null,
           skips: null,
           stream_url: f.stream_url,
-        });
+        }, started);
       }
     } catch (err) {
       setTorrentError(String(err));
@@ -210,67 +232,120 @@ export function App() {
     await refreshCacheStats();
   };
 
+  function navigate(next: Tab) {
+    ++opening.current;
+    setOpeningId(null);
+    if (next === tab && !selectedTitle) {
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    const back = !!selectedTitle && next === tab;
+    const request = opening.current;
+    transitionView(() => {
+      if (request !== opening.current) return;
+      setSelectedTitle(null);
+      setTab(next);
+      setError(null);
+      if (next === "settings" || next === "watchParty") window.scrollTo({ top: 0, behavior: "instant" });
+    }, back ? "back" : "page");
+  }
+
   const openTitle = async (id: string) => {
+    const attempt = ++opening.current;
+    setOpeningId(id);
+    const item = catalog.all.find(t => t.id === id) ??
+      catalog.all.find(t => t.variants?.some(v => v.id === id)) ??
+      [...saved, ...history].find(t => t.id === id);
+    setError(null);
     try {
-      const [details, eps] = await Promise.all([
-        invoke<TitleDetails>("get_title_details", { id }),
-        invoke<Episode[]>("get_episodes", { id }),
-      ]);
-      setSelectedTitle(details);
-      setEpisodes(eps);
-      setSourceTab("anilibria");
-      setKodikResults([]);
-      setSelectedKodikId("");
-      setKodikError(null);
-      setTorrents([]);
-      setTorrentError(null);
-      setActiveTorrentSession(null);
-      // Preload Kodik voiceovers silently in background using exact shikimori_id when available
-      invoke<KodikSearchResponse>("kodik_search", {
-        serverUrl,
-        title: details.shikimori_id ? null : details.summary.title_ru,
-        shikimoriId: details.shikimori_id ?? null,
-        kinopoiskId: null,
-        types: "anime,anime-serial",
-      })
-        .then((res) => {
-          const list = res.results ?? [];
-          setKodikResults(list);
-          if (list.length > 0) setSelectedKodikId(list[0].id);
-        })
-        .catch(() => {});
+      const onlyKodik = item?.provider === "kodik";
+      const [details, eps]: [TitleDetails, Episode[]] = onlyKodik
+        ? [{ summary: item, description: null, age_rating: null,
+            type_label: item.format ?? null, shikimori_id: item.shikimori_id }, []]
+        : await invoke<[TitleDetails, Episode[]]>("title_bundle", { id });
+      if (attempt !== opening.current) return;
+      if (item && !onlyKodik) {
+        details.summary = { ...item, ...details.summary, poster_url: details.summary.poster_url || item.poster_url };
+        if ("shikimori_id" in item) details.shikimori_id = item.shikimori_id;
+      }
+      transitionView(() => {
+        if (attempt !== opening.current) return;
+        setOpeningId(null);
+        ++kodikRequest.current;
+        setKodikLoading(false);
+        setEpisodeQuery("");
+        setSelectedTitle(details);
+        window.scrollTo({ top: 0, behavior: "instant" });
+        setEpisodes(eps);
+        setSourceTab(onlyKodik ? "kodik" : "anilibria");
+        setKodikResults([]);
+        setSelectedKodikId("");
+        setKodikError(null);
+        setTorrents([]);
+        setTorrentError(null);
+        setActiveTorrentSession(null);
+        if (onlyKodik) void requestKodik(details);
+      }, "forward");
     } catch (err) {
+      if (attempt !== opening.current) return;
+      setOpeningId(null);
       setError(String(err));
     }
   };
 
-  const loadKodikForTitle = async (details: TitleDetails) => {
-    setSourceTab("kodik");
-    if (kodikResults.length > 0) return;
+  // A tab click can arrive while the voiceover preload is still in flight.
+  const kodikRequest = useRef(0);
+  const requestKodik = async (details: TitleDetails) => {
+    const request = ++kodikRequest.current;
     setKodikLoading(true);
     setKodikError(null);
     try {
+      const kinopoisk = !details.shikimori_id ? details.summary.kinopoisk_id : null;
+      const materialId = !details.shikimori_id && !kinopoisk ? details.summary.kodik_id : null;
       const res = await invoke<KodikSearchResponse>("kodik_search", {
-        serverUrl,
-        title: details.shikimori_id ? null : details.summary.title_ru,
+        serverUrl: serverUrl.trim(),
+        materialId: materialId ?? null,
+        title: details.shikimori_id || kinopoisk || materialId ? null : details.summary.title_ru,
         shikimoriId: details.shikimori_id ?? null,
-        kinopoiskId: null,
+        kinopoiskId: kinopoisk ?? null,
         types: "anime,anime-serial",
       });
-      const list = res.results ?? [];
-      setKodikResults(list);
-      if (list.length > 0) {
-        setSelectedKodikId(list[0].id);
+      if (request !== kodikRequest.current) return;
+      const list = (res.results ?? []).flatMap(item => {
+        const origin = playerOrigin(res.player_origin ?? item.link);
+        return origin ? [{ ...item, player_origin: origin }] : [];
+      });
+      const meta = list[0]?.material_data;
+      if (details.summary.provider === "kodik" && meta) {
+        setSelectedTitle(current => current === details ?
+          { ...details, description: meta.anime_description ?? meta.description ?? null } : current);
       }
+      setKodikResults(list);
+      setSelectedKodikId(list[0]?.id ?? "");
     } catch (err) {
-      setKodikError(String(err));
+      if (request !== kodikRequest.current) return;
+      setKodikError(err === "server_unavailable" ? "kodikOffline" :
+        err === "provider_not_configured" ? "kodikNotConfigured" : "kodikFailed");
     } finally {
-      setKodikLoading(false);
+      if (request === kodikRequest.current) setKodikLoading(false);
     }
   };
 
+  const loadKodikForTitle = (details: TitleDetails) => {
+    setSourceTab("kodik");
+    if (!kodikLoading && !kodikResults.length) void requestKodik(details);
+  };
+
+  // Load alternate voices only once playback starts or the user requests Kodik.
+  useEffect(() => {
+    if (playingEpisode && sourceTab === "anilibria" && selectedTitle?.summary.kodik_id &&
+        !kodikLoading && !kodikResults.length && !kodikError) void requestKodik(selectedTitle);
+  }, [playingEpisode, selectedTitle, sourceTab]);
+
   const buildKodikEpisodes = (item: KodikResult | undefined): Episode[] => {
-    if (!item) return [];
+    if (!item?.player_origin) return [];
+    const cached = episodeCache.get(item);
+    if (cached) return cached;
     if (item.seasons) {
       const seasonKeys = Object.keys(item.seasons).sort((a, b) => Number(a) - Number(b));
       const list: Episode[] = [];
@@ -279,7 +354,8 @@ export function App() {
         const epKeys = Object.keys(epsMap).sort((a, b) => Number(a) - Number(b));
         for (const ek of epKeys) {
           const raw = epsMap[ek];
-          const embedUrl = typeof raw === "string" ? raw : raw.link;
+          const path = episodePath(typeof raw === "string" ? raw : raw.link);
+          if (!path) continue;
           const previewUrl =
             typeof raw === "string" ? null : (raw.screenshots?.[0] ?? null);
           const epTitle = typeof raw === "string" ? null : (raw.title ?? null);
@@ -290,12 +366,18 @@ export function App() {
             preview_url: previewUrl,
             duration_sec: null,
             skips: null,
-            kodik_embed_url: embedUrl,
+            kodik_path: path,
+            kodik_origin: item.player_origin,
           });
         }
       }
-      if (list.length > 0) return list;
+      if (list.length > 0) {
+        episodeCache.set(item, list);
+        return list;
+      }
     }
+    const path = episodePath(item.link);
+    if (!path) return [];
     return [
       {
         id: `${item.id}:1`,
@@ -304,12 +386,14 @@ export function App() {
         preview_url: item.screenshots?.[0] ?? null,
         duration_sec: null,
         skips: null,
-        kodik_embed_url: item.link,
+        kodik_path: path,
+        kodik_origin: item.player_origin,
       },
     ];
   };
 
   const checkServer = async () => {
+    setCatalogServer(serverUrl.trim());
     localStorage.setItem("movex_server_url", serverUrl);
     try {
       const ok = await invoke<boolean>("check_server_health", { serverUrl });
@@ -319,11 +403,14 @@ export function App() {
     }
   };
 
+  const banner = selectedTitle?.banner_url || selectedTitle?.summary.backdrop ||
+    kodikResults[0]?.screenshots?.[0] || episodes.find(ep => ep.preview_url)?.preview_url ||
+    buildKodikEpisodes(kodikResults[0]).find(ep => ep.preview_url)?.preview_url;
+  const activeEpisodes = sourceTab === "kodik"
+    ? buildKodikEpisodes(kodikResults.find(r => r.id === selectedKodikId))
+    : episodes;
+  const visibleEpisodes = searchEpisodes(activeEpisodes, episodeQuery);
   if (playingEpisode && selectedTitle) {
-    const activeEpisodes =
-      sourceTab === "kodik"
-        ? buildKodikEpisodes(kodikResults.find((r) => r.id === selectedKodikId))
-        : episodes;
     const currentIdx = activeEpisodes.findIndex((e) => e.id === playingEpisode.id);
     const prevEp = currentIdx > 0 ? activeEpisodes[currentIdx - 1] : null;
     const nextEp =
@@ -367,6 +454,10 @@ export function App() {
 
     return (
       <PlayerOverlay
+        locale={locale}
+        backdrop={banner || selectedTitle.summary.poster_url}
+        actionAt={actionAt}
+        onStarted={() => remember(selectedTitle.summary)}
         titleId={selectedTitle.summary.id}
         titleName={selectedTitle.summary.title_ru}
         episode={playingEpisode}
@@ -387,6 +478,8 @@ export function App() {
         labels={{
           back: t.title.back,
           episode: t.title.episode,
+          episodes: t.player.episodes,
+          autoplay: t.player.autoplay,
           skipOpening: t.player.skipOpening,
           skipEnding: t.player.skipEnding,
           nextEpisodeIn: t.player.nextEpisodeIn,
@@ -397,22 +490,22 @@ export function App() {
           voiceover: t.player.voiceover,
           buffering: t.player.buffering,
           playNow: t.player.playNow,
+          retry: t.player.retry,
+          playbackError: t.player.playbackError,
+          regionError: t.player.regionError,
         }}
       />
     );
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-dark-surface text-dark-on-surface select-none">
+    <div className="movex min-h-screen flex flex-col bg-dark-surface text-dark-on-surface select-none">
       {/* Shared macOS / Apple TV+ Translucent Vibrancy Toolbar */}
       <header className="sticky top-0 z-40 h-14 bg-dark-surface-container-lowest/80 backdrop-blur-2xl border-b border-dark-outline-variant/60 px-6 flex items-center justify-between gap-4">
         {/* Left: MoveX Brand */}
         <button
           type="button"
-          onClick={() => {
-            setSelectedTitle(null);
-            setTab("catalog");
-          }}
+          onClick={() => navigate("catalog")}
           className="flex items-center gap-2 shrink-0 cursor-pointer"
         >
           <span className="w-7 h-7 rounded-lg bg-dark-primary text-dark-on-primary flex items-center justify-center">
@@ -426,45 +519,34 @@ export function App() {
         {/* Center: Apple Segmented Pill Navigation */}
         <nav aria-label="Разделы приложения" className="hidden md:flex items-center">
           <div
+            ref={navTrack}
             role="tablist"
             aria-label="Разделы приложения"
-            className="inline-flex items-center gap-1 p-1 rounded-full bg-dark-surface-container-low/80 border border-dark-outline-variant/60"
+            className="selection-track inline-flex items-center gap-1 p-1 rounded-full bg-dark-surface-container-low/80 border border-dark-outline-variant/60"
           >
             <NavTab
               active={tab === "catalog" && !selectedTitle}
               icon={<LayoutGrid className="h-3.5 w-3.5" />}
               label={t.nav.catalog}
-              onClick={() => {
-                setSelectedTitle(null);
-                setTab("catalog");
-              }}
+              onClick={() => navigate("catalog")}
             />
             <NavTab
               active={tab === "favorites" && !selectedTitle}
               icon={<Bookmark className="h-3.5 w-3.5" />}
-              label="Избранное"
-              onClick={() => {
-                setSelectedTitle(null);
-                setTab("favorites");
-              }}
+              label={locale === "ru" ? "Избранное" : "Favorites"}
+              onClick={() => navigate("favorites")}
             />
             <NavTab
               active={tab === "watched" && !selectedTitle}
               icon={<History className="h-3.5 w-3.5" />}
-              label="Просмотренное"
-              onClick={() => {
-                setSelectedTitle(null);
-                setTab("watched");
-              }}
+              label={locale === "ru" ? "История" : "History"}
+              onClick={() => navigate("watched")}
             />
             <NavTab
               active={tab === "watchParty" && !selectedTitle}
               icon={<Users className="h-3.5 w-3.5" />}
-              label="Комнаты"
-              onClick={() => {
-                setSelectedTitle(null);
-                setTab("watchParty");
-              }}
+              label={locale === "ru" ? "Комнаты" : "Rooms"}
+              onClick={() => navigate("watchParty")}
             />
           </div>
         </nav>
@@ -475,9 +557,8 @@ export function App() {
             role="search"
             onSubmit={(e) => {
               e.preventDefault();
-              setSelectedTitle(null);
-              setTab("catalog");
-              loadLatest();
+              navigate("catalog");
+              setError(null);
             }}
             className="relative flex items-center w-52 sm:w-64 bg-dark-surface-container-low/90 border border-dark-outline-variant/60 rounded-full px-3 py-1 focus-within:border-dark-tertiary focus-within:bg-dark-surface-container transition-colors"
           >
@@ -487,8 +568,15 @@ export function App() {
               type="search"
               aria-label="Поиск тайтлов"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск по каталогу"
+              onChange={e => {
+                ++opening.current;
+                setOpeningId(null);
+                setSearchQuery(e.target.value);
+                setSelectedTitle(null);
+                setTab("catalog");
+                setError(null);
+              }}
+              placeholder={t.catalog.searchPlaceholder}
               className="w-full bg-transparent border-0 p-0 text-[13px] text-dark-on-surface placeholder:text-dark-on-surface-variant focus:outline-none"
             />
             {searchQuery ? (
@@ -503,7 +591,7 @@ export function App() {
               </button>
             ) : (
               <kbd className="ml-2 px-1.5 py-0.5 rounded bg-dark-surface-container text-dark-on-surface-variant font-mono text-[10px] font-medium shrink-0">
-                ⌘K
+                {/Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K"}
               </kbd>
             )}
           </form>
@@ -511,10 +599,7 @@ export function App() {
           <button
             type="button"
             aria-label={t.nav.settings}
-            onClick={() => {
-              setSelectedTitle(null);
-              setTab("settings");
-            }}
+            onClick={() => navigate("settings")}
             className={`inline-flex items-center justify-center w-8 h-8 rounded-full border transition-colors cursor-pointer ${
               tab === "settings" && !selectedTitle
                 ? "bg-dark-surface-container-high border-dark-outline text-dark-on-surface"
@@ -526,7 +611,7 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setLocale(locale === "ru" ? "en" : "ru")}
+            onClick={() => transitionView(() => setLocale(locale === "ru" ? "en" : "ru"))}
             className="h-8 px-2.5 rounded-full bg-dark-surface-container-low border border-dark-outline-variant/60 hover:bg-dark-surface-container text-[11px] font-semibold text-dark-on-surface-variant hover:text-dark-on-surface transition-colors cursor-pointer"
           >
             {locale.toUpperCase()}
@@ -535,11 +620,16 @@ export function App() {
       </header>
 
       {/* Main Content */}
+      {openingId && <div className="title-progress" role="progressbar"
+        aria-label={locale === "ru" ? "Загрузка тайтла" : "Loading title"} />}
       <main className="flex-1 overflow-y-auto">
         {selectedTitle ? (
-          <div className="max-w-5xl mx-auto p-8 space-y-6">
+          <div className="detail max-w-5xl mx-auto p-8 space-y-6">
+            <div className="detail-banner" aria-hidden="true">
+              <Artwork src={banner} fallback={selectedTitle.summary.poster_url} />
+            </div>
             <button
-              onClick={() => setSelectedTitle(null)}
+              onClick={() => navigate(tab)}
               className="inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-white transition"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -548,8 +638,8 @@ export function App() {
 
             <div className="flex flex-col md:flex-row gap-6">
               {selectedTitle.summary.poster_url && (
-                <img
-                  src={cachedImageUrl(selectedTitle.summary.poster_url) ?? undefined}
+                <Artwork
+                  src={selectedTitle.summary.poster_url} fallback={banner}
                   alt={selectedTitle.summary.title_ru}
                   className="w-52 h-76 object-cover rounded-2xl border border-zinc-800 shadow-xl shrink-0"
                 />
@@ -585,234 +675,228 @@ export function App() {
                     {selectedTitle.description}
                   </p>
                 )}
+                <div className="flex items-center gap-3">
+                  {episodes.length > 0 && sourceTab === "anilibria" && (
+                    <button className="detail-play" onClick={() => setPlayingEpisode(episodes[0])}>
+                      <Play size={16} fill="currentColor" />{t.title.play}
+                    </button>
+                  )}
+                  <button className="detail-save"
+                    aria-pressed={favorites.has(selectedTitle.summary.id)}
+                    onClick={() => toggleFavorite(selectedTitle.summary)}>
+                    <Bookmark size={16} fill={favorites.has(selectedTitle.summary.id) ? "currentColor" : "none"} />
+                    {locale === "ru" ? "Избранное" : "Favorites"}
+                  </button>
+                </div>
               </div>
             </div>
 
             <div className="space-y-4 pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-lg font-semibold">{t.title.episodesList}</h2>
-
-                <div className="flex items-center gap-2">
+              <div className="episode-toolbar">
+                <h2 className="episode-heading">
+                  {locale === "ru" ? "Серии" : t.title.episodesList}
+                  {sourceTab !== "torrent" && activeEpisodes.length > 0 && (
+                    <span>{episodeQuery.trim() ? visibleEpisodes.length + " / " : ""}{activeEpisodes.length}</span>
+                  )}
+                </h2>
+                <div ref={providerTrack} className="selection-track provider-picker" role="group"
+                  aria-label={locale === "ru" ? "Источник" : "Source"}>
                   {selectedTitle.summary.provider === "anilibria" && (
-                    <button
-                      onClick={() => setSourceTab("anilibria")}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-medium transition ${
-                        sourceTab === "anilibria"
-                          ? "bg-violet-600 text-white"
-                          : "bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-800"
-                      }`}
-                    >
+                    <button aria-pressed={sourceTab === "anilibria"} onClick={() => setSourceTab("anilibria")}>
                       AniLibria
                     </button>
                   )}
-                  <button
-                    onClick={() => loadKodikForTitle(selectedTitle)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium transition ${
-                      sourceTab === "kodik"
-                        ? "bg-violet-600 text-white"
-                        : "bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-800"
-                    }`}
-                  >
+                  <button aria-pressed={sourceTab === "kodik"} onClick={() => loadKodikForTitle(selectedTitle)}>
                     Kodik
                   </button>
                   {selectedTitle.summary.provider === "anilibria" && (
-                    <button
-                      onClick={() => loadTorrentsForTitle(selectedTitle)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-medium transition ${
-                        sourceTab === "torrent"
-                          ? "bg-violet-600 text-white"
-                          : "bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-800"
-                      }`}
-                    >
-                      Торрент
+                    <button aria-pressed={sourceTab === "torrent"} onClick={() => loadTorrentsForTitle(selectedTitle)}>
+                      {locale === "ru" ? "Торрент" : "Torrent"}
                     </button>
                   )}
                 </div>
+                {selectedTitle.summary.variants && (
+                  <MenuSelect label="AniLibria" value={selectedTitle.summary.id}
+                    onChange={id => void openTitle(id)}
+                    options={selectedTitle.summary.variants.map(v => ({ id: v.id, label: v.title }))} />
+                )}
+                {sourceTab === "kodik" && kodikResults.length > 0 && (
+                  <MenuSelect label={t.title.voiceover} icon={<Mic size={15}/>} value={selectedKodikId}
+                    onChange={id => transitionView(() => setSelectedKodikId(id))}
+                    en={locale === "en"} search={locale === "en" ? "Search voiceovers" : "Найти озвучку"}
+                    options={kodikResults.map(r => {
+                      const shortLabel = r.translation.title + (r.translation.type === "subtitles" ? " (Sub)" : "");
+                      const count = r.last_episode ? " · " + r.last_episode + (locale === "en" ? " ep." : " сер.") : "";
+                      return { id: r.id, shortLabel, label: shortLabel + count };
+                    })} />
+                )}
+                {sourceTab !== "torrent" && activeEpisodes.length > 0 && (
+                  <EpisodeSearch en={locale === "en"} query={episodeQuery} setQuery={setEpisodeQuery}
+                    empty={!visibleEpisodes.length}
+                    onEnter={() => setPlayingEpisode(visibleEpisodes[0])} />
+                )}
               </div>
 
-              {sourceTab === "torrent" ? (
-                torrentLoading ? (
-                  <p className="text-sm text-zinc-400">
-                    Загрузка торрент-метаданных (поиск пиров)...
-                  </p>
-                ) : torrentError ? (
-                  <p className="text-sm text-rose-400">{torrentError}</p>
-                ) : activeTorrentSession ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <p className="text-sm font-medium text-zinc-200 truncate">
-                        {activeTorrentSession.name}
-                      </p>
-                      <button
-                        onClick={() => setActiveTorrentSession(null)}
-                        className="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 shrink-0"
-                      >
-                        К списку раздач
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {activeTorrentSession.files.map((f, idx) => (
+              <div className="source-content" key={sourceTab}>
+                {sourceTab === "torrent" ? (
+                  torrentLoading ? (
+                    <p className="text-sm text-zinc-400">
+                      Загрузка торрент-метаданных (поиск пиров)...
+                    </p>
+                  ) : torrentError ? (
+                    <p className="text-sm text-rose-400">{torrentError}</p>
+                  ) : activeTorrentSession ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="text-sm font-medium text-zinc-200 truncate">
+                          {activeTorrentSession.name}
+                        </p>
                         <button
-                          key={f.file_idx}
-                          onClick={() =>
-                            setPlayingEpisode({
-                              id: `torrent:${activeTorrentSession.torrent_id}:${f.file_idx}`,
-                              number: idx + 1,
-                              name: f.name,
-                              preview_url: selectedTitle.summary.poster_url,
-                              duration_sec: null,
-                              skips: null,
-                              stream_url: f.stream_url,
-                            })
-                          }
-                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-violet-500/50 hover:bg-zinc-800/80 transition text-left"
+                          onClick={() => setActiveTorrentSession(null)}
+                          className="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 shrink-0"
                         >
-                          <div className="min-w-0">
-                            <p className="text-xs font-medium text-zinc-100 truncate">{f.name}</p>
-                            <p className="text-[11px] text-zinc-500 font-mono mt-0.5">
-                              {(f.length / 1024 / 1024).toFixed(0)} MB
-                            </p>
+                          К списку раздач
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {activeTorrentSession.files.map((f, idx) => (
+                          <button
+                            key={f.file_idx}
+                            onClick={() =>
+                              setPlayingEpisode({
+                                id: `torrent:${activeTorrentSession.torrent_id}:${f.file_idx}`,
+                                number: idx + 1,
+                                name: f.name,
+                                preview_url: selectedTitle.summary.poster_url,
+                                duration_sec: null,
+                                skips: null,
+                                stream_url: f.stream_url,
+                              })
+                            }
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-violet-500/50 hover:bg-zinc-800/80 transition text-left"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-zinc-100 truncate">{f.name}</p>
+                              <p className="text-[11px] text-zinc-500 font-mono mt-0.5">
+                                {(f.length / 1024 / 1024).toFixed(0)} MB
+                              </p>
+                            </div>
+                            <Play className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : torrents.length === 0 ? (
+                    <p className="text-sm text-zinc-400">Торренты для этого тайтла не найдены</p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {torrents.map((tr) => (
+                        <button
+                          key={tr.id}
+                          onClick={() =>
+                            openTorrentLink(
+                              `https://aniliberty.top/api/v1/anime/torrents/${tr.id}/file`,
+                              tr.magnet,
+                            )
+                          }
+                          className="w-full flex items-center justify-between gap-4 px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-violet-500/50 hover:bg-zinc-800/80 transition text-left"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <p className="text-sm font-medium text-zinc-100 truncate">{tr.label}</p>
+                            <div className="flex flex-wrap gap-2 text-[11px] text-zinc-400 font-mono">
+                              {tr.quality && <span>{tr.quality}</span>}
+                              {tr.codec && <span>{tr.codec}</span>}
+                              <span>{(tr.size / 1024 / 1024 / 1024).toFixed(2)} GB</span>
+                              <span className="text-emerald-400">S: {tr.seeders}</span>
+                            </div>
                           </div>
-                          <Play className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                          <Play className="h-4 w-4 text-violet-400 shrink-0" />
                         </button>
                       ))}
                     </div>
-                  </div>
-                ) : torrents.length === 0 ? (
-                  <p className="text-sm text-zinc-400">Торренты для этого тайтла не найдены</p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {torrents.map((tr) => (
-                      <button
-                        key={tr.id}
-                        onClick={() =>
-                          openTorrentLink(
-                            `https://aniliberty.top/api/v1/anime/torrents/${tr.id}/file`,
-                            tr.magnet,
-                          )
-                        }
-                        className="w-full flex items-center justify-between gap-4 px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-violet-500/50 hover:bg-zinc-800/80 transition text-left"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <p className="text-sm font-medium text-zinc-100 truncate">{tr.label}</p>
-                          <div className="flex flex-wrap gap-2 text-[11px] text-zinc-400 font-mono">
-                            {tr.quality && <span>{tr.quality}</span>}
-                            {tr.codec && <span>{tr.codec}</span>}
-                            <span>{(tr.size / 1024 / 1024 / 1024).toFixed(2)} GB</span>
-                            <span className="text-emerald-400">S: {tr.seeders}</span>
-                          </div>
-                        </div>
-                        <Play className="h-4 w-4 text-violet-400 shrink-0" />
+                  )
+                ) : sourceTab === "kodik" ? (
+                  kodikLoading ? (
+                    <p className="text-sm text-zinc-400">{t.title.kodikLoading}</p>
+                  ) : kodikError ? (
+                    <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+                      <p className="text-zinc-300">{t.title[kodikError]}</p>
+                      <button onClick={() => loadKodikForTitle(selectedTitle)}
+                        className="rounded-xl bg-violet-600 px-4 py-2 font-medium hover:bg-violet-500">
+                        {t.player.retry}
                       </button>
-                    ))}
-                  </div>
-                )
-              ) : sourceTab === "kodik" ? (
-                kodikLoading ? (
-                  <p className="text-sm text-zinc-400">{t.title.kodikLoading}</p>
-                ) : kodikError ? (
-                  <p className="text-sm text-rose-400">{kodikError}</p>
-                ) : kodikResults.length === 0 ? (
-                  <p className="text-sm text-zinc-400">{t.title.kodikEmpty}</p>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs text-zinc-400">{t.title.voiceover}:</span>
-                      <select
-                        value={selectedKodikId}
-                        onChange={(e) => setSelectedKodikId(e.target.value)}
-                        className="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-sm text-zinc-100 focus:outline-none focus:border-violet-500"
-                      >
-                        {kodikResults.map((r) => (
-                          <option key={r.id} value={r.id} className="bg-zinc-900">
-                            {r.translation.title}
-                            {r.translation.type === "subtitles" ? " (Sub)" : ""}
-                            {r.last_episode ? ` — ${r.last_episode} ep` : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
-                      {buildKodikEpisodes(kodikResults.find((r) => r.id === selectedKodikId)).map(
-                        (ep) => (
-                          <EpisodeCard
-                            key={ep.id}
-                            episode={ep}
-                            episodeLabel={t.title.episode}
-                            onClick={() => setPlayingEpisode(ep)}
-                          />
-                        ),
+                      {kodikError === "kodikOffline" && (
+                        <button onClick={() => navigate("settings")}
+                          className="rounded-xl bg-zinc-800 px-4 py-2 hover:bg-zinc-700">
+                          {t.nav.settings}
+                        </button>
                       )}
                     </div>
+                  ) : kodikResults.length === 0 ? (
+                    <p className="text-sm text-zinc-400">{t.title.kodikEmpty}</p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+                      {visibleEpisodes.map(ep => (
+                        <EpisodeCard
+                          key={ep.id}
+                          episode={ep}
+                          fallback={banner || selectedTitle.summary.poster_url}
+                          episodeLabel={t.title.episode}
+                          onClick={() => setPlayingEpisode(ep)}
+                        />
+                      ))}
+                    </div>
+                  )
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+                    {visibleEpisodes.map((ep) => {
+                      const kodikFallback =
+                        kodikResults.length > 0
+                          ? buildKodikEpisodes(kodikResults[0]).find((k) => k.number === ep.number)
+                              ?.preview_url ?? null
+                          : null;
+                      const resolvedEp: Episode = ep.preview_url
+                        ? ep
+                        : {
+                            ...ep,
+                            preview_url: kodikFallback ?? banner ?? selectedTitle.summary.poster_url,
+                          };
+                      return (
+                        <EpisodeCard
+                          key={ep.id}
+                          episode={resolvedEp}
+                          fallback={ep.preview_url ? banner || selectedTitle.summary.poster_url : selectedTitle.summary.poster_url}
+                          episodeLabel={t.title.episode}
+                          onClick={() => setPlayingEpisode(resolvedEp)}
+                        />
+                      );
+                    })}
                   </div>
-                )
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
-                  {episodes.map((ep) => {
-                    const kodikFallback =
-                      kodikResults.length > 0
-                        ? buildKodikEpisodes(kodikResults[0]).find((k) => k.number === ep.number)
-                            ?.preview_url ?? null
-                        : null;
-                    const resolvedEp: Episode = ep.preview_url
-                      ? ep
-                      : {
-                          ...ep,
-                          preview_url: kodikFallback ?? selectedTitle.summary.poster_url,
-                        };
-                    return (
-                      <EpisodeCard
-                        key={ep.id}
-                        episode={resolvedEp}
-                        episodeLabel={t.title.episode}
-                        onClick={() => setPlayingEpisode(ep)}
-                      />
-                    );
-                  })}
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
-        ) : tab === "catalog" ? (
+        ) : tab === "catalog" || tab === "favorites" || tab === "watched" ? (
           <CatalogDiscoveryView
-            titles={titles}
-            loading={loading}
-            error={error}
-            searchQuery={searchQuery}
-            onResetSearch={resetSearch}
-            onOpenTitle={openTitle}
+            key={tab}
+            scope={tab}
+            catalog={catalog.all}
+            locale={locale}
+            titles={tab === "catalog" ? catalog.titles : tab === "watched" ? history :
+              mergeTitles(saved, catalog.all).filter(t => favorites.has(t.id))}
+            query={query}
+            total={tab === "catalog" && !searchQuery ? catalog.total : 0}
+            busy={tab === "catalog" && (searchQuery ? catalog.searching : catalog.indexing)}
+            error={error || (tab === "catalog" && catalog.failed ? t.catalog.error : null)}
+            retry={() => {setError(null);catalog.retry();}}
+            resetSearch={resetSearch}
+            open={openTitle}
             favorites={favorites}
-            onToggleFavorite={toggleFavorite}
-            onOpenWatched={() => setTab("watched")}
-            labels={{
-              episodes: t.catalog.episodes,
-              loading: t.catalog.loading,
-              error: t.catalog.error,
-              noResults: t.catalog.noResults,
-              resetSearch: t.catalog.resetSearch,
-            }}
+            preferences={preferences}
+            bookmark={toggleFavorite}
           />
-        ) : tab === "favorites" ? (
-          <div className="max-w-lg mx-auto mt-20 px-6 text-center space-y-3">
-            <Bookmark className="h-8 w-8 mx-auto text-dark-on-surface-variant" />
-            <h1 className="text-[20px] font-bold text-dark-on-surface">Избранное</h1>
-            <p className="text-[13px] text-dark-on-surface-variant">
-              В закладках: {favorites.size}. Экран «Избранное» реализуем следующим шагом по макету{" "}
-              <code className="font-mono text-[12px] text-dark-on-surface">Favorites.html</code>.
-            </p>
-          </div>
-        ) : tab === "watched" ? (
-          <div className="max-w-lg mx-auto mt-20 px-6 text-center space-y-3">
-            <History className="h-8 w-8 mx-auto text-dark-on-surface-variant" />
-            <h1 className="text-[20px] font-bold text-dark-on-surface">Просмотренное</h1>
-            <p className="text-[13px] text-dark-on-surface-variant">
-              Экран истории реализуем следующим шагом по макету{" "}
-              <code className="font-mono text-[12px] text-dark-on-surface">WatchedHistory.html</code>.
-            </p>
-          </div>
         ) : tab === "watchParty" ? (
-          <div className="max-w-lg mx-auto mt-16 mx-6 space-y-6 bg-dark-surface-container-low/60 border border-dark-outline-variant/60 rounded-2xl p-6">
+          <div className="rooms-pane max-w-lg mx-auto mt-16 space-y-6 bg-dark-surface-container-low/60 border border-dark-outline-variant/60 rounded-2xl p-6">
             <div>
               <h1 className="text-xl font-bold">{t.watchParty.title}</h1>
               <p className="text-sm text-zinc-400 mt-1">{t.watchParty.subtitle}</p>
@@ -830,7 +914,7 @@ export function App() {
             </div>
           </div>
         ) : (
-          <div className="max-w-xl mx-auto p-8 space-y-6">
+          <div className="settings-pane max-w-xl mx-auto p-8 space-y-6">
             <h1 className="text-2xl font-bold">{t.settings.title}</h1>
 
             <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-5 space-y-4">
@@ -852,7 +936,7 @@ export function App() {
                 </button>
               </div>
               {serverOnline !== null && (
-                <div className="flex items-center gap-2 text-xs">
+                <div role="status" key={String(serverOnline)} className="flex items-center gap-2 text-xs">
                   {serverOnline ? (
                     <>
                       <CheckCircle2 className="h-4 w-4 text-emerald-400" />
@@ -887,7 +971,7 @@ export function App() {
                 </button>
               </div>
               {cacheClearedMsg && (
-                <p className="text-xs text-emerald-400">{t.settings.cacheCleared}</p>
+                <p role="status" className="text-xs text-emerald-400">{t.settings.cacheCleared}</p>
               )}
             </div>
 
@@ -920,11 +1004,13 @@ export function App() {
 }
 
 function EpisodeCard({
+  fallback,
   episode,
   episodeLabel,
   onClick,
 }: {
   episode: Episode;
+  fallback?: string | null;
   episodeLabel: string;
   onClick: () => void;
 }) {
@@ -938,16 +1024,8 @@ function EpisodeCard({
       onClick={onClick}
       className="group relative aspect-video w-full rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800/80 hover:border-violet-500/60 transition text-left focus:outline-none"
     >
-      {episode.preview_url ? (
-        <img
-          src={cachedImageUrl(episode.preview_url) ?? undefined}
-          alt={`${episodeLabel} ${episode.number}`}
-          loading="lazy"
-          className="h-full w-full object-cover group-hover:scale-105 transition duration-300"
-        />
-      ) : (
-        <div className="h-full w-full bg-gradient-to-br from-zinc-800 to-zinc-950" />
-      )}
+      <Artwork src={episode.preview_url} fallback={fallback} loading="lazy"
+        className="h-full w-full object-cover group-hover:scale-105 transition duration-300" />
 
       <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
 

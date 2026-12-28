@@ -57,6 +57,10 @@ pub async fn extract_m3u8_sources(
         .await
         .map_err(|e| e.to_string())?;
 
+    if html.contains("Видео запрещено к просмотру в данной стране") {
+        return Err("kodik_region".into());
+    }
+
     let url_params_json = extract_between(&html, "urlParams = '", "'")
         .ok_or_else(|| "urlParams not found in Kodik HTML".to_string())?;
     let up: UrlParams = serde_json::from_str(url_params_json)

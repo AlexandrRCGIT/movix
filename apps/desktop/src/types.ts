@@ -1,4 +1,12 @@
 export interface TitleSummary {
+  shikimori_id?: string | null;
+  kinopoisk_id?: string | null;
+  kodik_id?: string;
+  aliases?: string[];
+  variants?: { id: string; title: string }[];
+  backdrop?: string | null;
+  format?: string | null;
+  synopsis?: string | null;
   id: string;
   provider: string;
   title_ru: string;
@@ -12,6 +20,7 @@ export interface TitleSummary {
 }
 
 export interface TitleDetails {
+  banner_url?: string | null;
   summary: TitleSummary;
   description: string | null;
   age_rating: string | null;
@@ -33,7 +42,8 @@ export interface Episode {
   preview_url: string | null;
   duration_sec: number | null;
   skips: SkipTimestamps | null;
-  kodik_embed_url?: string | null;
+  kodik_path?: string;
+  kodik_origin?: string;
   stream_url?: string | null;
 }
 
@@ -79,6 +89,7 @@ export interface KodikSeason {
 }
 
 export interface KodikMaterialData {
+  anime_description?: string;
   title?: string;
   title_en?: string;
   description?: string;
@@ -92,6 +103,7 @@ export interface KodikMaterialData {
 }
 
 export interface KodikResult {
+  player_origin?: string;
   id: string;
   type: string;
   link: string;
@@ -111,6 +123,7 @@ export interface KodikResult {
 }
 
 export interface KodikSearchResponse {
+  player_origin?: string;
   results?: KodikResult[];
   next_page?: string | null;
 }
@@ -120,4 +133,22 @@ export interface StreamSource {
   quality: string;
   url: string;
   label: string | null;
+}
+
+export interface PlayerStateDto {
+  session_id: number;
+  sequence: number;
+  phase: "closed" | "loading" | "restoring" | "waiting" | "playing" | "paused" | "ended" | "error";
+  target_sec: number;
+  preset: string;
+  initialized: boolean;
+  video_ready: boolean;
+  position_sec: number;
+  duration_sec: number;
+  paused: boolean;
+  volume: number;
+  speed: number;
+  eof_reached: boolean;
+  cache_duration_sec: number;
+  buffering: boolean;
 }

@@ -1,0 +1,6 @@
+begin launch mp4
+clock_ms 0.600
+visible mp4 646.32 617.55 699.67 1 d3d11va 1920 1080 1
+clock_ms 0.600
+visible mp4 608.34 602.84 635.02 0 d3d11va 1920 1080 1
+done

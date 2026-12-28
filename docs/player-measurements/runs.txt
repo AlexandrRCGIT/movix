@@ -1,0 +1,77 @@
+mp4 progress_ms 5113
+mp4 Space true 0.16
+mp4 ArrowRight true 10
+mp4 Space false 10.84
+mp4 Escape false 0
+m3u8 progress_ms 3599
+m3u8 Space true 0.14133333333333334
+m3u8 ArrowRight true 10.021333333333335
+m3u8 Space false 10.861333333333334
+m3u8 Escape false 0
+done
+mp4 progress_ms 1349
+mp4 Space true 0.36
+mp4 ArrowRight true 10.36
+mp4 Space false 11.120000000000001
+mp4 Escape true 0
+m3u8 progress_ms 1549
+m3u8 Space true 0.30133333333333334
+m3u8 ArrowRight true 10.301333333333334
+m3u8 Space false 11.061333333333334
+m3u8 Escape true 0
+done
+m3u8 progress_ms 3612
+m3u8 Space true 0.18133333333333335
+m3u8 ArrowRight true 10.021333333333335
+m3u8 Space false 10.861333333333334
+m3u8 Escape false 0
+mp4 progress_ms 5630
+mp4 Space true 0.2
+mp4 ArrowRight true 10
+mp4 Space false 10.84
+mp4 Escape false 0
+done
+m3u8 progress_ms 1585
+m3u8 Space true 0.30133333333333334
+m3u8 ArrowRight true 10.301333333333334
+m3u8 Space false 11.101333333333335
+m3u8 Escape true 0
+mp4 progress_ms 1345
+mp4 Space true 0.36
+mp4 ArrowRight true 10.36
+mp4 Space false 11.120000000000001
+mp4 Escape true 0
+done
+m3u8 progress_ms 3648
+m3u8 Space true 0.3413333333333334
+m3u8 ArrowRight true 10.341333333333333
+m3u8 Space false 11.141333333333334
+m3u8 Escape true 0
+mp4 progress_ms 5504
+mp4 Space true 0.36
+mp4 ArrowRight true 10.36
+mp4 Space false 11.120000000000001
+mp4 Escape true 0
+done
+m3u8 progress_ms 3615
+m3u8 Space true 0.3413333333333334
+m3u8 ArrowRight true 10.341333333333333
+m3u8 Space false 11.101333333333335
+m3u8 Escape true 0
+mp4 progress_ms 5472
+mp4 Space true 0.32
+mp4 ArrowRight true 10.32
+mp4 Space false 11.08
+mp4 Escape true 0
+done
+m3u8 progress_ms 1579
+m3u8 Space true 0.30133333333333334
+m3u8 ArrowRight true 10.301333333333334
+m3u8 Space false 11.101333333333335
+m3u8 Escape true 0
+mp4 progress_ms 1371
+mp4 Space true 0.4
+mp4 ArrowRight true 10.4
+mp4 Space false 11.16
+mp4 Escape true 0
+done
