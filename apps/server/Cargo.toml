@@ -23,3 +23,11 @@ rand = "0.8"
 dotenvy = "0.15"
 futures-util = "0.3"
 reqwest = { version = "0.12", features = ["json"] }
+anyhow = "1"
+image = { version = "=0.25.8", default-features = false, features = ["png", "jpeg", "webp"] }
+rusqlite = "0.32"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
