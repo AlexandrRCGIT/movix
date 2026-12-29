@@ -1,13 +1,16 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Client;
 use serde::Serialize;
 
-pub const DEFAULT_CACHE_LIMIT_BYTES: u64 = 200 * 1024 * 1024; // 200 MB
+const MIB: u64 = 1024 * 1024;
+const LIMITS: [u64; 3] = [200 * MIB, 500 * MIB, 1024 * MIB];
+const LIMIT_FILE: &str = "image-cache-limit";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ImageCacheStats {
@@ -18,7 +21,7 @@ pub struct ImageCacheStats {
 
 pub struct ImageCache {
     dir: PathBuf,
-    limit_bytes: u64,
+    limit_bytes: Mutex<u64>,
     client: Client,
     cleaning: AtomicBool,
     downloads: tokio::sync::Semaphore,
@@ -27,16 +30,41 @@ pub struct ImageCache {
 }
 
 impl ImageCache {
-    pub fn new(dir: PathBuf, limit_bytes: u64, client: Client) -> Self {
+    pub fn new(dir: PathBuf, client: Client) -> Self {
         let _ = fs::create_dir_all(&dir);
         Self {
             dir,
-            limit_bytes,
+            limit_bytes: Mutex::new(LIMITS[0]),
             client,
             cleaning: AtomicBool::new(false),
             downloads: tokio::sync::Semaphore::new(8),
             stripes: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
         }
+    }
+
+    pub fn load_limit(&self, config: &Path) {
+        let saved = fs::read_to_string(config.join(LIMIT_FILE))
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .filter(|value| LIMITS.contains(value));
+        *self.limit_bytes.lock().unwrap() = saved.unwrap_or(LIMITS[0]);
+    }
+
+    pub fn set_limit(&self, config: &Path, bytes: u64) -> Result<ImageCacheStats, String> {
+        if !LIMITS.contains(&bytes) {
+            return Err("Invalid image cache limit".into());
+        }
+        {
+            let mut limit = self.limit_bytes.lock().unwrap();
+            fs::create_dir_all(config).map_err(|e| e.to_string())?;
+            let mut file = tempfile::NamedTempFile::new_in(config).map_err(|e| e.to_string())?;
+            write!(file, "{bytes}").map_err(|e| e.to_string())?;
+            file.persist(config.join(LIMIT_FILE))
+                .map_err(|e| e.to_string())?;
+            *limit = bytes;
+        }
+        self.enforce_limit();
+        Ok(self.stats())
     }
 
     fn key_for_url(url: &str) -> String {
@@ -114,7 +142,7 @@ impl ImageCache {
             return Err(format!("Image HTTP {}", resp.status()));
         }
 
-        let max_bytes = self.limit_bytes.min(16 * 1024 * 1024) as usize;
+        let max_bytes = 16 * 1024 * 1024;
         let mut bytes = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|_| "Incomplete image")? {
             if bytes.len() + chunk.len() > max_bytes {
@@ -155,7 +183,7 @@ impl ImageCache {
         if let Ok(entries) = fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 if let Ok(meta) = entry.metadata() {
-                    if meta.is_file() {
+                    if meta.is_file() && entry.path().extension().is_none_or(|ext| ext != "tmp") {
                         size_bytes = size_bytes.saturating_add(meta.len());
                         file_count += 1;
                     }
@@ -165,7 +193,7 @@ impl ImageCache {
         ImageCacheStats {
             size_bytes,
             file_count,
-            limit_bytes: self.limit_bytes,
+            limit_bytes: *self.limit_bytes.lock().unwrap(),
         }
     }
 
@@ -183,7 +211,9 @@ impl ImageCache {
         Ok(())
     }
 
-    fn enforce_limit(&self) {
+    pub fn enforce_limit(&self) {
+        // Serialize eviction with changes to the budget and other cleanup jobs.
+        let limit = self.limit_bytes.lock().unwrap();
         let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
         let mut total: u64 = 0;
 
@@ -193,7 +223,7 @@ impl ImageCache {
         for entry in entries.flatten() {
             let path = entry.path();
             if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
+                if meta.is_file() && entry.path().extension().is_none_or(|ext| ext != "tmp") {
                     let len = meta.len();
                     let modified = meta.modified().unwrap_or(UNIX_EPOCH);
                     total = total.saturating_add(len);
@@ -202,14 +232,14 @@ impl ImageCache {
             }
         }
 
-        if total <= self.limit_bytes {
+        if total <= *limit {
             return;
         }
 
         // Oldest first
         files.sort_by_key(|(_, _, modified)| *modified);
         for (path, len, _) in files {
-            if total <= self.limit_bytes {
+            if total <= *limit {
                 break;
             }
             if fs::remove_file(&path).is_ok() {
@@ -260,16 +290,57 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-#[allow(dead_code)]
-fn _check_path(_p: &Path) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn limit_survives_restart_and_clear_and_rejects_invalid_values() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let open = || ImageCache::new(root.path().join("images"), Client::new());
+        let cache = open();
+        assert_eq!(cache.stats().limit_bytes, 200 * MIB);
+        for bytes in [500 * MIB, 1024 * MIB, 200 * MIB] {
+            cache.set_limit(&config, bytes).unwrap();
+            assert!(cache.set_limit(&config, 0).is_err());
+            cache.clear().unwrap();
+            let reopened = open();
+            reopened.load_limit(&config);
+            assert_eq!(reopened.stats().limit_bytes, bytes);
+        }
+        cache.set_limit(&config, 500 * MIB).unwrap();
+        assert!(cache
+            .set_limit(&config.join(LIMIT_FILE), 200 * MIB)
+            .is_err());
+        assert_eq!(cache.stats().limit_bytes, 500 * MIB);
+        fs::write(config.join(LIMIT_FILE), "broken").unwrap();
+        cache.load_limit(&config);
+        assert_eq!(cache.stats().limit_bytes, 200 * MIB);
+    }
+
+    #[test]
+    fn lowering_limit_evicts_oldest_completed_image_immediately() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = ImageCache::new(root.path().join("images"), Client::new());
+        cache.set_limit(root.path(), 500 * MIB).unwrap();
+        let old = cache.dir.join("old.jpg");
+        let file = fs::File::create(&old).unwrap();
+        file.set_len(200 * MIB).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(60))
+            .unwrap();
+        drop(file);
+        fs::write(cache.dir.join("new.jpg"), b"image").unwrap();
+        fs::write(cache.dir.join("active.tmp"), b"partial").unwrap();
+        let stats = cache.set_limit(root.path(), 200 * MIB).unwrap();
+        assert!(!old.exists());
+        assert_eq!((stats.file_count, stats.size_bytes), (1, 5));
+        assert!(cache.dir.join("active.tmp").exists());
+    }
+
     #[tokio::test]
     async fn concurrent_requests_share_one_download_and_survive_offline() {
-        use std::io::{Read, Write};
+        use std::io::Read;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!(
             "http://{}/api/v1/media/asset/480",
@@ -283,11 +354,7 @@ mod tests {
         });
         let dir = std::env::temp_dir().join(format!("movex-cache-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let cache = Arc::new(ImageCache::new(
-            dir.clone(),
-            DEFAULT_CACHE_LIMIT_BYTES,
-            Client::new(),
-        ));
+        let cache = Arc::new(ImageCache::new(dir.clone(), Client::new()));
         let (a, b) = tokio::join!(cache.get_or_fetch(&url), cache.get_or_fetch(&url));
         server.join().unwrap();
         assert_eq!(a.unwrap(), b.unwrap());

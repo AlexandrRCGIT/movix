@@ -3,7 +3,7 @@ const IS_WINDOWS =
 
 /**
  * Wraps a remote image URL with the Tauri `imgcache` custom protocol so images
- * are stored on disk in `app_cache_dir/images` with oldest-first eviction (200 MB limit).
+ * are stored on disk in `app_cache_dir/images` with oldest-first eviction at the selected limit.
  */
 export function cachedImageUrl(url: string | null | undefined): string | null {
   if (!url) return null;

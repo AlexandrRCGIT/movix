@@ -34,7 +34,7 @@ export function useSmoothScroll() {
           event.deltaX || reduced.matches || !(event.target instanceof Element)) return stop();
       const delta = event.deltaY * (event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? innerHeight : 1);
       if (Math.abs(delta) < 48) return stop();
-      const scroller = event.target.closest(".episode-list, .genre-grid, .menu-options") ??
+      const scroller = event.target.closest("dialog, .episode-list, .genre-grid, .menu-options") ??
         (event.target.closest(".movex") ? document.scrollingElement : null);
       if (!scroller || scroller.scrollHeight <= scroller.clientHeight) return stop();
       event.preventDefault();

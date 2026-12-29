@@ -35,12 +35,10 @@
   .movex main > div { animation:enter-view .24s var(--motion-ease); }
 }
 .movex .discovery { overflow-anchor:none; }
-.movex :is(.settings-pane,.rooms-pane) input:focus {
+.movex .rooms-pane input:focus {
   outline:none; background-color:#323239; box-shadow:0 0 0 2px #ffffff38;
 }
 .movex :is(.settings-pane,.rooms-pane) button:hover { filter:brightness(1.16); }
-.movex .settings-pane > div { transition:background-color .22s, box-shadow .22s; }
-.movex .settings-pane > div:focus-within { background:#212127; box-shadow:inset 0 0 0 1px #ffffff12; }
 .movex :is(.settings-pane,.rooms-pane) [role=status], .catalog-note { animation:enter-view .2s ease-out; }
 .title-progress {
   position:fixed; z-index:41; top:64px; left:0; width:100%; height:2px; background:#9fccff;
@@ -107,8 +105,7 @@
 }
 .movex .detail h1 { font-size: clamp(28px,3vw,46px); line-height: 1.08; letter-spacing: -.04em; }
 .movex .detail p { line-height: 1.55; }
-.movex .settings-pane > div, .movex .rooms-pane { background: #1c1c20; border: none; border-radius: 20px; }
-.movex .settings-pane h1 { font-size: 32px; letter-spacing: -.035em; }
+.movex .rooms-pane { background: #1c1c20; border: none; border-radius: 20px; }
 @media(max-width:1100px) {
   .movex > header [role=tab] { padding-inline: 11px; }
   .movex > header [role=tab] svg {display:none}

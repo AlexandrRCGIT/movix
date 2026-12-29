@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { CircleUserRound, Cloud, CloudOff, ListPlus, LogOut, Play, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { CircleUserRound, Eye, EyeOff, X, Cloud, CloudOff, ListPlus, LogOut, Play, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { dictionaries, type Locale } from "../i18n";
 import { MenuSelect } from "./MenuSelect";
 import type { ProfileConflict, ProfileProgress, ProfileRecord } from "./profileTypes";
@@ -54,6 +54,8 @@ const errors: Record<string, Record<Locale, string>> = {
 };
 
 type PanelProps = {
+  server: string;
+  onClose: () => void;
   locale: Locale;
   user?: { id: string; username: string } | null;
   busy?: boolean;
@@ -69,11 +71,14 @@ type PanelProps = {
   onResolve: (titleId: string, field: string, useLocal: boolean) => void;
 };
 
-function AuthForm({ locale, user, busy, onAuth }: Pick<PanelProps, "locale" | "user" | "busy" | "onAuth">) {
+function AuthForm({ locale, user, busy, onAuth, server, error }: Pick<PanelProps,
+  "locale" | "user" | "busy" | "onAuth" | "server" | "error">) {
   const en = locale === "en";
   const [register, setRegister] = useState(false);
   const [validation, setValidation] = useState("");
-  return <form className="space-y-3" noValidate onChange={() => setValidation("")} onSubmit={event => {
+  const [visible, setVisible] = useState(false);
+  const reveal = visible ? (en ? "Hide password" : "Скрыть пароль") : (en ? "Show password" : "Показать пароль");
+  return <form className="auth-form" noValidate onChange={() => setValidation("")} onSubmit={event => {
     event.preventDefault();
     if (busy) return;
     const data = new FormData(event.currentTarget);
@@ -88,27 +93,36 @@ function AuthForm({ locale, user, busy, onAuth }: Pick<PanelProps, "locale" | "u
       onAuth(register ? "register" : "login", username, password);
     }
   }}>
-    <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
+    <h2 id="profile-heading">{register ? (en ? "Create account" : "Регистрация") : (en ? "Sign in" : "Вход в профиль")}</h2>
+    <p className="text-zinc-400">{server}</p>
+    <fieldset disabled={busy} className="grid gap-4 my-5">
       <label>{en ? "Username" : "Логин"}
         <input name="username" defaultValue={user?.username} readOnly={!!user} autoComplete="username" spellCheck={false} autoCapitalize="none" required />
       </label>
-      <label>{en ? "Password" : "Пароль"}
-        <input key={String(register)} type="password" name="password" required
-          autoComplete={register ? "new-password" : "current-password"} />
-      </label>
+      <div>
+        <label htmlFor="profile-password">{en ? "Password" : "Пароль"}</label>
+        <div className="relative">
+          <input id="profile-password" key={String(register)} type={visible ? "text" : "password"} name="password" required
+            autoComplete={register ? "new-password" : "current-password"} />
+          <button type="button" className="auth-reveal" aria-label={reveal} title={reveal} onClick={() => setVisible(!visible)}>
+            {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+          </button>
+        </div>
+      </div>
     </fieldset>
     {register && <p className="text-xs text-zinc-400">{en
       ? "Use at least 3 characters for your username and 6 for your password."
       : "Логин от 3 символов, пароль от 6."}</p>}
+    {error && !validation && <p role="alert">{errors[error]?.[locale] ?? errors.unavailable[locale]}</p>}
     {validation && <p role="alert">{validation === "short_username"
       ? (en ? "Use at least 3 characters for your username." : "Логин должен содержать хотя бы 3 символа.")
       : errors[validation][locale]}</p>}
-    <div className="flex flex-wrap gap-2">
+    <div className="grid gap-3 mt-4">
       <button type="submit" className="profile-button primary" disabled={busy}>
-        {register ? (en ? "Create account" : "Создать аккаунт") : (en ? "Sign in" : "Войти")}
+        {busy ? (en ? "Please wait…" : "Подождите…") : register ? (en ? "Create account" : "Создать аккаунт") : (en ? "Sign in" : "Войти")}
       </button>
-      {!user && <button type="button" className="profile-button" disabled={busy}
-        onClick={() => { setValidation(""); setRegister(!register); }}>
+      {!user && <button type="button" className="auth-switch" disabled={busy}
+        onClick={() => { setVisible(false); setValidation(""); setRegister(!register); }}>
         {register ? (en ? "Back to sign in" : "Вернуться ко входу") : (en ? "Register" : "Регистрация")}
       </button>}
     </div>
@@ -163,7 +177,7 @@ function ConflictChoice({ locale, conflict, records, busy, onResolve }: {
   </fieldset>;
 }
 
-export function ProfilePanel({ locale, user, busy = false, error, pending = 0, merge_available,
+export function ProfilePanel({ server, onClose, locale, user, busy = false, error, pending = 0, merge_available,
   conflicts = [], records = [], onAuth, onLogout, onMerge, onSync, onResolve }: PanelProps) {
   const en = locale === "en";
   const expired = error === "unauthorized";
@@ -172,27 +186,45 @@ export function ProfilePanel({ locale, user, busy = false, error, pending = 0, m
     : conflicts.length ? (en ? "Choose which changes to keep" : "Выберите, какие изменения сохранить")
     : error ? (en ? "Sync paused" : "Синхронизация приостановлена")
     : (en ? "Library synced" : "Библиотека синхронизирована");
-  return <div id="profile" className="profile-panel p-5 space-y-4">
-    <div className="flex items-center justify-between gap-3">
-      <div className="min-w-0">
-        <h2 className="font-semibold">{user?.username || (en ? "Guest" : "Гость")}</h2>
-        {user ? <p className="flex items-center gap-2 text-zinc-300 mt-1" role="status">
-          {error ? <CloudOff size={15} /> : <Cloud size={15} />}{syncText}
-        </p> : <p className="text-zinc-400 mt-1">{en
-          ? "Guest history stays on this device. Sign in to sync your library."
-          : "История гостя хранится на этом устройстве. Войдите для синхронизации библиотеки."}</p>}
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    node.querySelector<HTMLInputElement>("input:not([readonly])")?.focus();
+    return () => node.close();
+  }, []);
+  return <dialog ref={dialog} className="profile-panel" aria-labelledby="profile-heading"
+    onCancel={onClose} onClick={event => {
+      if (event.target !== event.currentTarget) return;
+      const r = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) onClose();
+    }}>
+    <button className="profile-close" type="button" aria-label={en ? "Close" : "Закрыть"} onClick={onClose}><X size={18} /></button>
+    {(!user || expired) ? <>
+      <AuthForm key={user?.id} locale={locale} user={user} busy={busy} onAuth={onAuth} server={server} error={error} />
+      {user ? <button className="auth-switch mt-4 w-full" disabled={busy} onClick={onLogout}>
+        {en ? "Sign out" : "Выйти"}
+      </button> : <p className="auth-hint">{en
+        ? "Guest history stays on this device. After signing in, you can add it to your account."
+        : "История гостя хранится на этом устройстве. После входа её можно добавить в профиль."}</p>}
+    </> : <div className="space-y-4">
+      <div>
+        <h2 id="profile-heading">{user.username}</h2>
+        <p className="text-zinc-400">{server}</p>
       </div>
-      {user && <div className="flex gap-2 shrink-0">
-        {!expired && <button type="button" className="profile-button" disabled={busy} onClick={onSync}>
+      <p className="flex items-center gap-2 text-zinc-300" role="status">
+        {error ? <CloudOff size={16} /> : <Cloud size={16} />}{syncText}
+      </p>
+      {error && <p role="alert">{errors[error]?.[locale] ?? errors.unavailable[locale]}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="profile-button" disabled={busy} onClick={onSync}>
           <RefreshCw size={14} />{en ? "Sync" : "Обновить"}
-        </button>}
+        </button>
         <button type="button" className="profile-button" disabled={busy} onClick={onLogout}>
           <LogOut size={14} />{en ? "Sign out" : "Выйти"}
         </button>
-      </div>}
-    </div>
-    {error && <p role="alert">{errors[error]?.[locale] ?? errors.unavailable[locale]}</p>}
-    {(!user || expired) && <AuthForm key={user?.id} locale={locale} user={user} busy={busy} onAuth={onAuth} />}
+      </div>
+    </div>}
     {user && !expired && merge_available && <div className="profile-merge space-y-2">
       <h3 className="font-semibold">{en ? "Merge guest library with " : "Объединить библиотеку гостя с "}«{user.username}»?</h3>
       <p className="text-zinc-300">{en
@@ -214,7 +246,7 @@ export function ProfilePanel({ locale, user, busy = false, error, pending = 0, m
       {conflicts.map(conflict => <ConflictChoice key={JSON.stringify([conflict.title_id, conflict.field])}
         locale={locale} conflict={conflict} busy={busy} records={records} onResolve={onResolve} />)}
     </div>}
-  </div>;
+  </dialog>;
 }
 
 function clock(seconds: number) {

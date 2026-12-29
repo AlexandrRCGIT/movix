@@ -22,9 +22,10 @@ import {
   Settings,
   Users,
   ArrowLeft,
-  CheckCircle2,
+  CircleUserRound,
+  HardDrive,
+  Library,
   X,
-  XCircle,
 } from "lucide-react";
 import { dictionaries, type Locale } from "./i18n";
 import { Artwork } from "./components/Artwork";
@@ -38,6 +39,9 @@ import type {
   TorrentSession,
 } from "./types";
 
+const mib = 1024 * 1024;
+type ImageCacheStats = { size_bytes: number; file_count: number; limit_bytes: number };
+
 type Tab = "catalog" | "favorites" | "watched" | "watchParty" | "settings";
 
 export function App() {
@@ -47,17 +51,14 @@ export function App() {
 
   const [tab, setTab] = useState<Tab>("catalog");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const [serverUrl, setServerUrl] = useState<string>(
-    () => localStorage.getItem("movex_server_url") ||
+  const [catalogServer] = useState(
+    () => localStorage.getItem("movex_server_url")?.trim() ||
       (import.meta.env.MODE === "public" ? "https://anime-view.org" : "http://localhost:8080"),
   );
-  const [serverOnline, setServerOnline] = useState<boolean | null>(null);
-  const [cacheStats, setCacheStats] = useState<{
-    size_bytes: number;
-    file_count: number;
-    limit_bytes: number;
-  } | null>(null);
-  const [cacheClearedMsg, setCacheClearedMsg] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [cacheStats, setCacheStats] = useState<ImageCacheStats | null>(null);
+  const [cacheMessage, setCacheMessage] = useState("");
+  const [cacheBusy, setCacheBusy] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -93,7 +94,6 @@ export function App() {
     setActionAt(at);
     updateEpisode(ep ? { ...ep, resume_sec: resumeAt(selectedRecord, ep) } : null);
   };
-  const [catalogServer, setCatalogServer] = useState(serverUrl.trim());
   const deferredSearch = useDeferredValue(searchQuery.trim());
   const query = tab === "catalog" ? deferredSearch : "";
   const catalog = useDiscovery(catalogServer);
@@ -118,6 +118,7 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         ++opening.current;
@@ -136,24 +137,14 @@ export function App() {
   const refreshCacheStats = async () => {
     try {
       const [stats, tStats] = await Promise.all([
-        invoke<{
-          size_bytes: number;
-          file_count: number;
-          limit_bytes: number;
-        }>("get_image_cache_stats"),
+        invoke<ImageCacheStats>("get_image_cache_stats"),
         invoke<{ size_bytes: number; file_count: number }>("get_torrent_cache_stats"),
       ]);
       setCacheStats(stats);
       setTorrentCacheStats(tStats);
     } catch {
-      // ignore
+      setCacheMessage("unavailable");
     }
-  };
-
-  const handleClearTorrentCache = async () => {
-    await invoke("clear_torrent_cache");
-    setActiveTorrentSession(null);
-    await refreshCacheStats();
   };
 
   const openTorrentLink = async (url: string, fallbackMagnet?: string) => {
@@ -187,15 +178,38 @@ export function App() {
 
   useEffect(() => {
     if (tab === "settings") {
-      setCacheClearedMsg(false);
+      setCacheMessage("");
       refreshCacheStats();
     }
   }, [tab]);
 
-  const handleClearCache = async () => {
-    await invoke("clear_image_cache");
-    setCacheClearedMsg(true);
-    await refreshCacheStats();
+  const setCacheLimit = async (limitBytes: number) => {
+    setCacheBusy(true);
+    setCacheMessage("");
+    try {
+      const stats = await invoke<ImageCacheStats>("set_image_cache_limit", { limitBytes });
+      setCacheStats(stats);
+      if (stats.size_bytes > stats.limit_bytes) setCacheMessage("overLimit");
+    } catch {
+      setCacheMessage("limitFailed");
+    } finally {
+      setCacheBusy(false);
+    }
+  };
+
+  const clearCache = async (kind: "image" | "torrent") => {
+    setCacheBusy(true);
+    setCacheMessage("");
+    try {
+      await invoke(kind === "image" ? "clear_image_cache" : "clear_torrent_cache");
+      if (kind === "torrent") setActiveTorrentSession(null);
+      setCacheMessage(kind);
+      await refreshCacheStats();
+    } catch {
+      setCacheMessage("failed");
+    } finally {
+      setCacheBusy(false);
+    }
   };
 
   function navigate(next: Tab) {
@@ -260,17 +274,6 @@ export function App() {
       if (attempt !== opening.current) return;
       setOpeningId(null);
       setError(locale === "ru" ? "Карточка недоступна в локальном каталоге" : "This title is unavailable in the local catalog");
-    }
-  };
-
-  const checkServer = async () => {
-    setCatalogServer(serverUrl.trim());
-    localStorage.setItem("movex_server_url", serverUrl);
-    try {
-      const ok = await invoke<boolean>("check_server_health", { serverUrl });
-      setServerOnline(ok);
-    } catch {
-      setServerOnline(false);
     }
   };
 
@@ -469,7 +472,7 @@ export function App() {
           </form>
           <HeaderProfile locale={locale} username={profile.user?.username}
             attention={!!profile.error || profile.merge_available || !!profile.conflicts.length}
-            onClick={() => navigate("settings")} />
+            onClick={() => setProfileOpen(true)} />
 
           <button
             type="button"
@@ -796,100 +799,85 @@ export function App() {
             <p className="text-sm text-zinc-400">{locale === "ru" ? "Подключение к комнатам появится в следующей версии клиента." : "Joining rooms is coming in a future client update."}</p>
           </div>
         ) : (
-          <div className="settings-pane max-w-xl mx-auto p-8 space-y-6">
-            <h1 className="text-2xl font-bold">{t.settings.title}</h1>
-            <ProfilePanel key={catalogServer} locale={locale} {...profile}
-              onAuth={(mode, username, password) => profile.run({ type: "auth", mode, username, password })}
-              onLogout={() => profile.run({ type: "logout" })}
-              onSync={() => profile.run({ type: "sync" })}
-              onMerge={accept => profile.run({ type: "merge", accept })}
-              onResolve={(id, field, use_local) => profile.run({ type: "resolve", id, field, use_local })} />
-
-            <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-5 space-y-4">
-              <div>
-                <label className="text-sm font-medium block">{t.settings.serverUrl}</label>
-                <p className="text-xs text-zinc-400 mt-1">{t.settings.serverHint}</p>
-              </div>
-              <div className="flex gap-2">
-                <input
-                  value={serverUrl}
-                  placeholder="https://anime-view.org"
-                  onChange={(e) => setServerUrl(e.target.value)}
-                  className="flex-1 px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm focus:outline-none focus:border-violet-500"
-                />
-                <button
-                  onClick={checkServer}
-                  className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-sm font-medium transition"
-                >
-                  {t.settings.checkConnection}
+          <div className="settings-pane">
+            <h1>{t.settings.title}</h1>
+            <section>
+              <h2><CircleUserRound />{t.settings.profile}</h2>
+              <div className="settings-row">
+                <div>
+                  <strong>{profile.user?.username ?? t.settings.guest}</strong>
+                  <p>{profile.user ? t.settings.syncHint : t.settings.guestHint}</p>
+                  {profile.user && (profile.error || profile.merge_available || profile.conflicts.length > 0) &&
+                    <p role="status" className="text-amber-200">{t.settings.review}</p>}
+                </div>
+                <button className="profile-button primary" onClick={() => setProfileOpen(true)}>
+                  {profile.user ? t.settings.manage : t.settings.login}
                 </button>
               </div>
-              {serverOnline !== null && (
-                <div role="status" key={String(serverOnline)} className="flex items-center gap-2 text-xs">
-                  {serverOnline ? (
-                    <>
-                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                      <span className="text-emerald-400">{t.settings.connected}</span>
-                    </>
-                  ) : (
-                    <>
-                      <XCircle className="h-4 w-4 text-rose-400" />
-                      <span className="text-rose-400">{t.settings.disconnected}</span>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <CatalogSettings catalog={catalog} locale={locale} />
-
-            <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-5 space-y-4">
-              <div>
-                <h2 className="text-sm font-medium">{t.settings.imageCacheTitle}</h2>
-                <p className="text-xs text-zinc-400 mt-1">{t.settings.imageCacheHint}</p>
+            </section>
+            <section>
+              <h2><Library />{t.settings.catalog}</h2>
+              <CatalogSettings catalog={catalog} locale={locale} />
+            </section>
+            <section>
+              <h2><HardDrive />{t.settings.cache}</h2>
+              <div className="grid gap-5">
+                {(["image", "torrent"] as const).map(kind => {
+                  const image = kind === "image";
+                  const stats = image ? cacheStats : torrentCacheStats;
+                  const title = image ? t.settings.imageCacheTitle : t.settings.torrents;
+                  return <div key={kind}>
+                    <div className="settings-row">
+                      <div>
+                        <strong>{title}</strong>
+                        {stats && <span className="ml-3 text-xs text-zinc-300 tabular-nums">
+                          {(stats.size_bytes / mib).toLocaleString(locale, { maximumFractionDigits: 1 })}{t.settings.mb}
+                          {" · "}{t.settings.imageCacheFiles} {stats.file_count.toLocaleString(locale)}
+                        </span>}
+                      </div>
+                      <button className="profile-button" disabled={cacheBusy || stats?.file_count === 0}
+                        aria-label={t.settings.clearCache + " · " + title} onClick={() => clearCache(kind)}>
+                        {t.settings.clearCache}
+                      </button>
+                    </div>
+                    <p>{image ? t.settings.imageCacheHint : t.settings.torrentHint}</p>
+                    {image && <>
+                      <div className="cache-limit">
+                        <span id="cache-limit-label">{t.settings.limit}</span>
+                        <fieldset aria-labelledby="cache-limit-label" aria-describedby="cache-limit-hint"
+                          disabled={cacheBusy || !cacheStats}>
+                          {[200, 500, 1024].map(size =>
+                            <label key={size}>
+                              <input type="radio" name="image-cache-limit" className="sr-only"
+                                checked={cacheStats?.limit_bytes === size * mib}
+                                onChange={() => setCacheLimit(size * mib)} />
+                              <span>{size === 1024 ? t.settings.oneGB : size + t.settings.mb}</span>
+                            </label>
+                          )}
+                        </fieldset>
+                      </div>
+                      <p id="cache-limit-hint">{t.settings.limitHint}</p>
+                    </>}
+                  </div>;
+                })}
+                {cacheMessage && <span role="status" className="text-sm">
+                  {cacheMessage === "limitFailed" ? t.settings.limitFailed : cacheMessage === "overLimit" ? t.settings.overLimit
+                    : cacheMessage === "failed" ? t.settings.clearFailed : cacheMessage === "unavailable"
+                    ? t.settings.statsFailed : (cacheMessage === "image" ? t.settings.imageCacheTitle : t.settings.torrents) + " · " + t.settings.cacheCleared}
+                </span>}
               </div>
-              <div className="flex items-center justify-between gap-4">
-                <div className="text-xs text-zinc-300 font-mono">
-                  {cacheStats
-                    ? `${(cacheStats.size_bytes / 1024 / 1024).toFixed(1)} MB / ${(cacheStats.limit_bytes / 1024 / 1024).toFixed(0)} MB · ${cacheStats.file_count} ${t.settings.imageCacheFiles}`
-                    : "..."}
-                </div>
-                <button
-                  onClick={handleClearCache}
-                  className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-100 transition"
-                >
-                  {t.settings.clearCache}
-                </button>
-              </div>
-              {cacheClearedMsg && (
-                <p role="status" className="text-xs text-emerald-400">{t.settings.cacheCleared}</p>
-              )}
-            </div>
-
-            <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-5 space-y-4">
-              <div>
-                <h2 className="text-sm font-medium">Кэш торрентов (аниме)</h2>
-                <p className="text-xs text-zinc-400 mt-1">
-                  Временные файлы потокового просмотра раздач AniLibria.
-                </p>
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <div className="text-xs text-zinc-300 font-mono">
-                  {torrentCacheStats
-                    ? `${(torrentCacheStats.size_bytes / 1024 / 1024).toFixed(1)} MB · ${torrentCacheStats.file_count} файлов`
-                    : "..."}
-                </div>
-                <button
-                  onClick={handleClearTorrentCache}
-                  className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-100 transition"
-                >
-                  Очистить кэш
-                </button>
-              </div>
-            </div>
+            </section>
           </div>
         )}
       </main>
+      {profileOpen && (
+        <ProfilePanel server={catalogServer} onClose={() => setProfileOpen(false)} key={catalogServer} locale={locale} {...profile}
+          onAuth={(mode, username, password) => profile.run({ type: "auth", mode, username, password })}
+          onLogout={() => profile.run({ type: "logout" })}
+          onSync={() => profile.run({ type: "sync" })}
+          onMerge={accept => profile.run({ type: "merge", accept })}
+          onResolve={(id, field, use_local) => profile.run({ type: "resolve", id, field, use_local })} />
+      )}
     </div>
   );
 }

@@ -63,25 +63,30 @@ export function CatalogSettings({ catalog, locale }: Props) {
     [en ? "Last checked" : "Последняя проверка", formatDate(status?.checked_at)],
     [en ? "Last updated" : "Последнее обновление", formatDate(status?.applied_at)],
   ];
-  return <div className="p-5 space-y-4">
-    <h2 className="text-sm font-medium">{en ? "Local catalog" : "Локальный каталог"}</h2>
-    <CatalogProgress catalog={catalog} locale={locale} />
-    <dl className="grid gap-2 text-sm tabular-nums">
-      {items.map(([label, value]) => <div key={label} className="flex flex-wrap justify-between gap-x-3">
-        <dt className="text-zinc-400">{label}</dt>
-        <dd>{value}</dd>
-      </div>)}
-    </dl>
-    <div className="flex flex-wrap gap-2 text-sm font-medium">
-      <button disabled={busy} className="px-4 py-2 rounded-xl bg-violet-600 disabled:opacity-50" onClick={retry}>
-        {en ? "Update catalog" : "Обновить каталог"}
-      </button>
-      <button disabled={busy} className="px-4 py-2 rounded-xl bg-zinc-800 disabled:opacity-50" onClick={restore}>
-        {en ? "Restore catalog" : "Восстановить каталог"}
+  return <div className="catalog-settings">
+    <div className="settings-row">
+      <CatalogProgress catalog={catalog} locale={locale} />
+      <button disabled={busy} className="profile-button" onClick={retry}>
+        {en ? "Update" : "Обновить"}
       </button>
     </div>
-    <p className="text-xs text-zinc-400">{en ?
-      "Restoring downloads the entire catalog again. Your favorites, history and settings are kept." :
-      "При восстановлении весь каталог загрузится заново. Избранное, история и настройки сохранятся."}</p>
+    <p>{en
+      ? "A local copy lets you search and browse titles offline. Update to get new titles and episodes."
+      : "Локальная копия позволяет искать и открывать карточки без сети. Обновите каталог, чтобы увидеть новые тайтлы и серии."}</p>
+    <details>
+      <summary>{en ? "Details and recovery" : "Сведения и восстановление"} · {items[1][1]}</summary>
+      <dl className="grid gap-2 text-sm tabular-nums my-4">
+        {items.map(([label, value]) => <div key={label} className="flex flex-wrap justify-between gap-x-3">
+          <dt className="text-zinc-400">{label}</dt>
+          <dd>{value}</dd>
+        </div>)}
+      </dl>
+      <p className="mb-3">{en ?
+        "If titles fail to open, download the full catalog again. Favorites, history and settings stay intact." :
+        "Если карточки не открываются, загрузите каталог заново. Избранное, история и настройки сохранятся."}</p>
+      <button disabled={busy} className="profile-button" onClick={restore}>
+        {en ? "Restore catalog" : "Восстановить каталог"}
+      </button>
+    </details>
   </div>;
 }

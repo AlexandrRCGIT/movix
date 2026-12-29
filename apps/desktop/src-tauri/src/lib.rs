@@ -7,7 +7,7 @@ mod player;
 mod providers;
 mod torrent;
 
-use image_cache::{decode_query_url, ImageCache, ImageCacheStats, DEFAULT_CACHE_LIMIT_BYTES};
+use image_cache::{decode_query_url, ImageCache, ImageCacheStats};
 use movex_shared::{Episode, SearchFilter, StreamSource, TitleDetails, TitleSummary};
 use player::{PlayerController, PlayerStateDto};
 use providers::{
@@ -674,6 +674,19 @@ async fn get_image_cache_stats(state: State<'_, AppCoreState>) -> Result<ImageCa
 }
 
 #[tauri::command]
+async fn set_image_cache_limit(
+    app: tauri::AppHandle,
+    state: State<'_, AppCoreState>,
+    limit_bytes: u64,
+) -> Result<ImageCacheStats, String> {
+    let config = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let cache = Arc::clone(&state.image_cache);
+    tokio::task::spawn_blocking(move || cache.set_limit(&config, limit_bytes))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn clear_image_cache(state: State<'_, AppCoreState>) -> Result<(), String> {
     state.image_cache.clear()
 }
@@ -683,11 +696,7 @@ pub fn run() {
     let http = reqwest::Client::new();
     let cache_dir = dirs_cache_fallback();
     let torrent_dir = cache_dir.parent().unwrap_or(&cache_dir).join("torrents");
-    let image_cache = Arc::new(ImageCache::new(
-        cache_dir,
-        DEFAULT_CACHE_LIMIT_BYTES,
-        http.clone(),
-    ));
+    let image_cache = Arc::new(ImageCache::new(cache_dir, http.clone()));
     let protocol_cache = Arc::clone(&image_cache);
 
     let core_state = AppCoreState {
@@ -766,6 +775,7 @@ pub fn run() {
             player_stop,
             player_get_state,
             get_image_cache_stats,
+            set_image_cache_limit,
             clear_image_cache,
             get_title_torrents,
             torrent_open,
@@ -773,6 +783,11 @@ pub fn run() {
             clear_torrent_cache,
         ])
         .setup(|app| {
+            let cache = Arc::clone(&app.state::<AppCoreState>().image_cache);
+            if let Ok(config) = app.path().app_config_dir() {
+                cache.load_limit(&config);
+            }
+            tauri::async_runtime::spawn_blocking(move || cache.enforce_limit());
             // A failed frontend load must not leave an invisible process running.
             if let Some(main) = app.get_webview_window("main") {
                 tauri::async_runtime::spawn(async move {
