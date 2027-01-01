@@ -2,6 +2,7 @@
 mod focus;
 mod model;
 mod motion;
+mod present;
 mod timeline;
 mod video;
 mod view;
@@ -302,10 +303,8 @@ impl App {
         if self.syncing {
             subs.push(iced::time::every(Duration::from_millis(450)).map(|_| Msg::Poll))
         }
-        if self.video.open {
-            subs.push(
-                iced::time::every(Duration::from_millis(16)).map(|_| Msg::Video(Control::Tick)),
-            )
+        if let Some(interval) = self.video.tick_interval() {
+            subs.push(iced::time::every(interval).map(|_| Msg::Video(Control::Tick)))
         }
         Subscription::batch(subs)
     }
@@ -575,14 +574,17 @@ impl App {
             Msg::Resize(size) => {
                 self.width = size.width;
                 self.height = size.height;
-                return self.update(Msg::ReadScale);
+                return Task::batch([self.update(Msg::ReadScale), self.request_frame()]);
             }
             Msg::ReadScale => {
                 return window::oldest()
                     .and_then(window::scale_factor)
                     .map(Msg::Scale)
             }
-            Msg::Scale(scale) => self.scale = scale,
+            Msg::Scale(scale) => {
+                self.scale = scale;
+                return self.request_frame();
+            }
             Msg::Language => {
                 self.en = !self.en;
                 let _ = std::fs::write(self.root.join("native-locale"), self.tr("ru", "en"));

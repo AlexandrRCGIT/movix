@@ -52,7 +52,7 @@ pub enum Control {
     Preset(usize),
     Hint(usize),
     Wake,
-    Frame(u64, Result<Option<Allocation>, String>),
+    Frame(u64, Result<Handle, String>),
     Play(usize),
     Sources(u64, Result<Streams, String>),
     File(PathBuf),
@@ -72,7 +72,8 @@ pub struct Video {
     player: Arc<PlayerController>,
     generation: u64,
     order: u64,
-    reading: bool,
+    frame_request: u64,
+    pending_frame: Option<iced::task::Handle>,
     last_save: f64,
     last_input: std::time::Instant,
     pub open: bool,
@@ -81,7 +82,7 @@ pub struct Video {
     pub episode: Option<usize>,
     pub streams: Streams,
     pub quality: usize,
-    pub frame: Option<Allocation>,
+    pub frame: Option<Handle>,
     pub state: PlayerStateDto,
     pub failed: bool,
     pub prefs: Prefs,
@@ -113,7 +114,8 @@ impl Default for Video {
             player: Arc::new(PlayerController::new()),
             generation: 0,
             order: 0,
-            reading: false,
+            frame_request: 0,
+            pending_frame: None,
             last_save: 0.,
             last_input: std::time::Instant::now(),
             open: false,
@@ -192,11 +194,12 @@ impl Video {
     }
     fn reset(&mut self) {
         self.loading_since = Instant::now();
+        self.pending_frame = None;
         if self.open {
             let _ = self.player.stop(self.generation);
         }
         self.generation += 1;
-        self.reading = false;
+        self.frame_request += 1;
         self.last_save = 0.;
         self.last_input = Instant::now();
         self.skip = None;
@@ -223,6 +226,21 @@ impl Video {
                     .load_url(url, self.generation, pos, paused, |_| {})
             });
         self.failed = result.is_err();
+    }
+    pub fn tick_interval(&self) -> Option<Duration> {
+        if !self.open {
+            return None;
+        }
+        let loading = !self.failed && (self.frame.is_none() || self.state.buffering);
+        if loading || (self.drawer.visible() && (!self.drawer.open || self.drawer.value() != 1.)) {
+            return Some(Duration::from_millis(16));
+        }
+        if self.failed {
+            return None;
+        }
+        // Frames update playback state directly. Keep a fallback for paused
+        // seeks, controls, buffering transitions and the autoplay countdown.
+        Some(Duration::from_millis(100))
     }
     pub fn chrome(&self) -> bool {
         self.drawer.visible()
@@ -276,6 +294,36 @@ impl App {
         self.video.last_save = s.position_sec;
         self.change(&self.selected.clone(), patch)
     }
+    // Keep at most one read in flight. Waiting for mpv must not wake Iced or
+    // rebuild the controls. Resize and shader changes also redraw paused video.
+    pub fn request_frame(&mut self) -> Work {
+        let v = &mut self.video;
+        if !v.open || v.failed || v.state.session_id != v.generation {
+            return Task::none();
+        }
+        let (w, h) = render_size(
+            self.width,
+            self.height,
+            self.scale,
+            v.cover,
+            v.gpu && v.preset != 0,
+        );
+        let force = std::mem::take(&mut v.force_redraw) || v.output_height != h;
+        if v.pending_frame.is_some() && !force {
+            return Task::none();
+        }
+        v.output_height = h;
+        v.frame_request += 1;
+        let id = v.frame_request;
+        let player = v.player.clone();
+        let (task, cancel) = Task::perform(next_frame(player, w, h, force, v.gpu), move |result| {
+            Msg::Video(Control::Frame(id, result))
+        })
+        .abortable();
+        v.pending_frame = Some(cancel.abort_on_drop());
+        task
+    }
+
     pub fn control(&mut self, c: Control) -> Work {
         use Control::*;
         let has_next = self
@@ -293,6 +341,7 @@ impl App {
             return Task::none();
         }
         v.order += 1;
+        let refresh = matches!(c, Fit | Preset(_));
         match c {
             Playlist if v.episode.is_some() => {
                 v.drawer.to(!v.drawer.open);
@@ -521,7 +570,18 @@ impl App {
                 v.full = !v.full;
                 return mode(v.full);
             }
-            Tick if v.open && !v.failed && !v.streams.is_empty() => {
+            Tick | Frame(..) if v.open && !v.failed && !v.streams.is_empty() => {
+                if let Frame(id, result) = c {
+                    if id != v.frame_request {
+                        return Task::none();
+                    }
+                    v.pending_frame = None;
+                    let Ok(handle) = result else {
+                        v.failed = true;
+                        return Task::none();
+                    };
+                    v.frame = Some(handle);
+                }
                 v.state = v.player.get_state();
                 if v.notice.is_some() && v.notice_since.elapsed() > Duration::from_secs(5) {
                     v.notice = None;
@@ -531,9 +591,9 @@ impl App {
                 }
                 if v.state.phase == Phase::Error {
                     v.failed = true;
+                    v.pending_frame = None;
                     return self.checkpoint();
                 }
-                let mut tasks = vec![];
                 if v.episode.is_some() && v.scrub.is_none() {
                     let now = Instant::now();
                     let cue = v
@@ -553,58 +613,15 @@ impl App {
                         None => {}
                     }
                 }
-                if !v.reading {
-                    v.reading = true;
-                    let p = v.player.clone();
-                    let id = v.generation;
-                    let (w, h) = render_size(
-                        self.width,
-                        self.height,
-                        self.scale,
-                        v.cover,
-                        v.gpu && v.preset != 0,
-                    );
-                    let force = std::mem::take(&mut v.force_redraw) || v.output_height != h;
-                    v.output_height = h;
-                    tasks.push(
-                        Task::perform(
-                            async move {
-                                tokio::task::spawn_blocking(move || {
-                                    p.frame(w, h, force)
-                                        .map(|opt| opt.map(|px| Handle::from_rgba(w, h, px)))
-                                })
-                                .await
-                                .unwrap_or_else(|_| Err("frame".into()))
-                            },
-                            |r| r,
-                        )
-                        // Keep the previous frame alive until the renderer has uploaded its successor.
-                        .then(move |frame| match frame {
-                            Ok(Some(handle)) => {
-                                iced::widget::image::allocate(handle).map(move |a| {
-                                    Msg::Video(Frame(id, a.map(Some).map_err(|_| "frame".into())))
-                                })
-                            }
-                            Ok(None) => Task::done(Msg::Video(Frame(id, Ok(None)))),
-                            Err(e) => Task::done(Msg::Video(Frame(id, Err(e)))),
-                        }),
-                    )
-                }
-                if v.episode.is_some()
+                let save = v.episode.is_some()
                     && ((v.state.position_sec - v.last_save).abs() >= 10.
-                        || (v.state.eof_reached && v.last_save != v.state.position_sec))
-                {
-                    tasks.push(self.checkpoint())
-                }
-                return Task::batch(tasks);
-            }
-            Frame(id, result) if id == v.generation => {
-                v.reading = false;
-                match result {
-                    Ok(Some(h)) => v.frame = Some(h),
-                    Err(_) => v.failed = true,
-                    _ => {}
-                }
+                        || (v.state.eof_reached && v.last_save != v.state.position_sec));
+                let frame = self.request_frame();
+                return if save {
+                    Task::batch([frame, self.checkpoint()])
+                } else {
+                    frame
+                };
             }
             Pause if v.ready() => {
                 if v.state.eof_reached {
@@ -642,9 +659,39 @@ impl App {
             }
             _ => {}
         }
+        if refresh {
+            return self.request_frame();
+        }
         Task::none()
     }
 }
+async fn next_frame(
+    player: Arc<PlayerController>,
+    width: u32,
+    height: u32,
+    mut force: bool,
+    gpu: bool,
+) -> Result<Handle, String> {
+    loop {
+        if !force {
+            player.wait_for_frame().await;
+        }
+        let source = player.clone();
+        let pixels = tokio::task::spawn_blocking(move || source.frame_rgba(width, height, force))
+            .await
+            .map_err(|e| e.to_string())??;
+        if let Some(pixels) = pixels {
+            let bytes = iced::advanced::graphics::core::Bytes::from_owner(pixels);
+            return Ok(Handle::from_rgba(width, height, bytes));
+        }
+        force = false;
+        // The software surface has no frame callback and returns immediately.
+        if !gpu {
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        }
+    }
+}
+
 async fn async_timeout(root: PathBuf, server: String, ep: Episode) -> Result<Streams, String> {
     tokio::time::timeout(Duration::from_secs(30), resolve(root, server, ep))
         .await
@@ -685,6 +732,52 @@ pub(crate) fn render_size(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires libmpv, OpenGL and MOVEX_TEST_VIDEO (moving silent clip, 5s+)"]
+    async fn decoded_frames_arrive_without_ui_polling() {
+        let path = std::env::var("MOVEX_TEST_VIDEO").unwrap();
+        let player = Arc::new(PlayerController::new());
+        assert!(player.init_video_surface().unwrap());
+        player.load_url(&path, 1, 0., false, |_| {}).unwrap();
+        tokio::time::timeout(Duration::from_secs(12), async {
+            let frame = |force| next_frame(player.clone(), 640, 360, force, true);
+            let first = frame(true).await.unwrap();
+            let Handle::Rgba {
+                pixels: initial, ..
+            } = first
+            else {
+                panic!()
+            };
+            let mut changed = 0;
+            while changed < 12 {
+                let Handle::Rgba { pixels, .. } = frame(false).await.unwrap() else {
+                    panic!()
+                };
+                assert_eq!(pixels.len(), 640 * 360 * 4);
+                if pixels != initial {
+                    changed += 1;
+                }
+            }
+            player.set_pause(1, 1, true).unwrap();
+            let resized = next_frame(player.clone(), 320, 180, true, true)
+                .await
+                .unwrap();
+            assert!(matches!(
+                resized,
+                Handle::Rgba {
+                    width: 320,
+                    height: 180,
+                    ..
+                }
+            ));
+            player.set_pause(1, 2, false).unwrap();
+            frame(false).await.unwrap();
+        })
+        .await
+        .expect("missed frame notification");
+        player.stop(1).unwrap();
+    }
 
     #[test]
     fn playback_options_survive_restart_independently() {

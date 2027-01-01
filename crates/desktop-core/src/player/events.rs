@@ -333,6 +333,9 @@ impl MpvRaw {
         write_trace(
             serde_json::json!({"event":event,"ms":s.started.elapsed().as_millis(),"state":s.state,
                 "hwdec":self.string("hwdec-current"),"codec":self.string("video-format"),
+                "hwdec_interop":self.string("hwdec-interop"),
+                "output_format":self.string("video-out-params/pixelformat"),
+                "hw_format":self.string("video-out-params/hw-pixelformat"),
                 "width":self.get_double("width"),"height":self.get_double("height"),
                 "cache_bytes":self.cache_info().and_then(|(_,bytes)|bytes),
                 "decoder_drops":self.get_double("decoder-frame-drop-count"),"output_drops":self.get_double("frame-drop-count"),

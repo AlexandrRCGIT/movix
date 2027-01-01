@@ -284,8 +284,11 @@ impl MpvRaw {
             } else {
                 raw.set_opt("vo", "libmpv");
             }
-            if cfg!(target_os = "macos") {
-                raw.set_opt("hwdec", "videotoolbox-copy");
+            // mpv probes direct decoder interop first (VideoToolbox on CGL,
+            // D3D11VA on D3D11), then copy-back and software decoding. WGL
+            // cannot assume D3D11 sharing. Allow bypassing faulty interop.
+            if enabled("MOVEX_HWDEC_COPY") {
+                raw.set_opt("hwdec", "auto-copy-safe");
             } else {
                 raw.set_opt("hwdec", "auto-safe");
             }
@@ -297,24 +300,26 @@ impl MpvRaw {
             raw.set_opt("input-vo-keyboard", "no");
             raw.set_opt("sub-auto", "fuzzy");
             raw.set_opt("cache", "yes");
-            // cache-secs may override demuxer-readahead-secs on network streams.
-            // Keep mpv's original cache-secs unless running a controlled experiment.
+            // On network streams cache-secs can extend the demuxer window.
+            // Bound both by time and by compressed packet bytes, never by
+            // changing the selected video track, decode precision or frame rate.
             let readahead = std::env::var("MOVEX_READAHEAD").ok();
-            let seconds = readahead
-                .as_deref()
-                .filter(|v| matches!(*v, "10" | "20" | "30"));
-            raw.set_opt("demuxer-readahead-secs", seconds.unwrap_or("30"));
-            if let Some(value) = seconds {
-                raw.set_opt("cache-secs", value);
-            }
+            let seconds = match readahead.as_deref() {
+                Some(s @ ("10" | "20")) => s,
+                _ => "30",
+            };
+            raw.set_opt("demuxer-readahead-secs", seconds);
+            raw.set_opt("cache-secs", seconds);
             raw.set_opt(
                 "demuxer-max-bytes",
                 match std::env::var("MOVEX_CACHE_MIB").as_deref() {
                     Ok("32") => "32MiB",
-                    Ok("64") => "64MiB",
-                    _ => "150MiB",
+                    Ok("150") => "150MiB",
+                    _ => "64MiB",
                 },
             );
+            raw.set_opt("demuxer-max-back-bytes", "16MiB");
+            raw.set_opt("demuxer-donate-buffer", "no");
             raw.set_opt("cache-pause", "yes");
             raw.set_opt("cache-pause-wait", "3");
 

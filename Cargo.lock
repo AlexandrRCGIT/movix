@@ -4588,6 +4588,7 @@ version = "0.1.0"
 dependencies = [
  "directories",
  "iced",
+ "iced_wgpu",
  "image",
  "movex-desktop-core",
  "reqwest 0.12.28",

@@ -178,15 +178,7 @@ impl App {
     fn video_surface(&self, episode: Option<&Episode>) -> Ui<'static> {
         let v = &self.video;
         if let Some(frame) = v.frame.as_ref().filter(|_| !v.failed) {
-            return image(frame.handle().clone())
-                .content_fit(if v.cover {
-                    ContentFit::Cover
-                } else {
-                    ContentFit::Contain
-                })
-                .width(Fill)
-                .height(Fill)
-                .into();
+            return crate::present::view(frame.clone(), v.cover);
         }
         let art = episode
             .and_then(|e| {

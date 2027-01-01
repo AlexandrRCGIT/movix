@@ -1,7 +1,9 @@
 //! libmpv requires the same current context for create, update, render and free.
 //! Iced may request a frame on any worker, so only RGBA bytes cross this boundary.
+use super::surface::FramePixels;
 use super::*;
 use glow::HasContext;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
@@ -9,7 +11,21 @@ use std::thread::JoinHandle;
 #[cfg_attr(target_os = "windows", path = "windows.rs")]
 mod platform;
 
-type Frame = Result<Option<Vec<u8>>, String>;
+type Frame = Result<Option<FramePixels>, String>;
+
+#[derive(Default)]
+struct Updates {
+    pending: AtomicBool,
+    wake: tokio::sync::Notify,
+}
+
+unsafe extern "C" fn mark_pending(data: *mut c_void) {
+    // The worker retains the Arc until the render context has been freed.
+    let updates = &*data.cast::<Updates>();
+    updates.pending.store(true, Ordering::Release);
+    updates.wake.notify_waiters();
+}
+
 struct Request {
     size: [i32; 2],
     force: bool,
@@ -17,6 +33,7 @@ struct Request {
 }
 
 pub(super) struct Worker {
+    updates: Arc<Updates>,
     requests: Option<mpsc::Sender<Request>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -42,6 +59,8 @@ impl Worker {
         let render = mpv.mpv_render_context_render;
         let (ready, result) = mpsc::channel();
         let (requests, frames) = mpsc::channel::<Request>();
+        let pending = Arc::new(Updates::default());
+        let updates = Arc::clone(&pending);
         let thread = std::thread::Builder::new()
             .name("movex-opengl".into())
             .spawn(move || {
@@ -78,7 +97,7 @@ impl Worker {
                 }
                 // Drop before Target even during unwinding.
                 let _context = RenderContext { ctx, free };
-                unsafe { callback(ctx, noop_update_cb, ptr::null_mut()) };
+                unsafe { callback(ctx, mark_pending, Arc::as_ptr(&updates).cast_mut().cast()) };
                 let _ = ready.send(Ok(()));
                 loop {
                     #[cfg(target_os = "windows")]
@@ -93,6 +112,8 @@ impl Worker {
                     let Ok(request) = frames.recv() else {
                         break;
                     };
+                    // Clear before update so a notification during render survives.
+                    updates.pending.store(false, Ordering::Release);
                     let dirty = unsafe { update(ctx) } & 1 != 0;
                     let image = if dirty || request.force || target.size != request.size {
                         target
@@ -106,6 +127,7 @@ impl Worker {
             })
             .map_err(|e| e.to_string())?;
         let worker = Self {
+            updates: pending,
             requests: Some(requests),
             thread: Some(thread),
         };
@@ -113,6 +135,19 @@ impl Worker {
             .recv()
             .map_err(|_| "OpenGL initialization stopped")??;
         Ok(worker)
+    }
+
+    fn pending(&self) -> bool {
+        self.updates.pending.load(Ordering::Acquire)
+    }
+
+    pub async fn wait_for_frame(&self) {
+        // Create the future first: notify_waiters also wakes unpolled futures
+        // created before notification, closing the check-to-await race.
+        let notified = self.updates.wake.notified();
+        if !self.pending() {
+            notified.await;
+        }
     }
 
     pub fn frame(&self, width: u32, height: u32, force: bool) -> Frame {
@@ -159,6 +194,7 @@ struct Target {
     gl: glow::Context,
     framebuffer: glow::Framebuffer,
     color: glow::Renderbuffer,
+    spare: Arc<Mutex<Vec<u8>>>,
     size: [i32; 2],
     _context: platform::Context,
     library: Box<Library>,
@@ -178,6 +214,7 @@ impl Target {
             let mut target = Self {
                 framebuffer: gl.create_framebuffer()?,
                 color: gl.create_renderbuffer()?,
+                spare: Arc::default(),
                 gl,
                 size: [0, 0],
                 _context: context,
@@ -214,7 +251,7 @@ impl Target {
         &mut self,
         size: [i32; 2],
         render: impl FnOnce(*mut MpvRenderParam) -> i32,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<FramePixels, String> {
         if self.size != size {
             unsafe { self.resize(size)? };
         }
@@ -241,7 +278,7 @@ impl Target {
             return Err(format!("libmpv OpenGL render: {rc}"));
         }
         // PlayerController::frame bounds each dimension to 4096.
-        let mut rgba = vec![0; (w * h * 4) as usize];
+        let mut rgba = FramePixels::acquire(&self.spare, (w * h * 4) as usize);
         unsafe {
             let gl = &self.gl;
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
@@ -259,7 +296,7 @@ impl Target {
                 h,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut rgba)),
+                glow::PixelPackData::Slice(Some(rgba.as_mut())),
             );
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
             let error = gl.get_error();
@@ -277,5 +314,34 @@ impl Drop for Target {
             self.gl.delete_framebuffer(self.framebuffer);
             self.gl.delete_renderbuffer(self.color);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn update_wakes_waiter_and_remains_pending_until_render() {
+        let worker = Worker {
+            updates: Arc::default(),
+            requests: None,
+            thread: None,
+        };
+        let wait = worker.wait_for_frame();
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("unexpected initial frame"),
+            _ = std::future::ready(()) => {}
+        }
+        unsafe { mark_pending(Arc::as_ptr(&worker.updates).cast_mut().cast()) };
+        let timeout = Duration::from_secs(1);
+        tokio::time::timeout(timeout, wait).await.unwrap();
+        assert!(worker.pending());
+        tokio::time::timeout(timeout, worker.wait_for_frame())
+            .await
+            .unwrap();
     }
 }

@@ -1,10 +1,79 @@
 //! GPU and software libmpv output for Iced RGBA textures.
 use super::*;
+use std::sync::Weak;
 
 const SW_SIZE: c_int = 17;
 const SW_FORMAT: c_int = 18;
 const SW_STRIDE: c_int = 19;
 const SW_POINTER: c_int = 20;
+
+// Keep at most one spare allocation per GL worker. A frame belongs to the
+// consumer until its last image handle is released, even after a resize.
+pub(super) struct FramePixels {
+    bytes: Vec<u8>,
+    start: usize,
+    spare: Weak<Mutex<Vec<u8>>>,
+}
+
+impl FramePixels {
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    pub(super) fn acquire(spare: &Arc<Mutex<Vec<u8>>>, len: usize) -> Self {
+        let mut bytes = std::mem::take(&mut *spare.lock().unwrap());
+        if bytes.capacity() < len || bytes.capacity() > 2 * len {
+            bytes = vec![0; len];
+        } else {
+            bytes.resize(len, 0);
+        }
+        Self {
+            bytes,
+            start: 0,
+            spare: Arc::downgrade(spare),
+        }
+    }
+
+    fn software(len: usize) -> Self {
+        // libmpv prefers 64-byte alignment for SIMD. Keep the allocation's
+        // original layout and expose only the aligned pixel range.
+        let mut bytes = vec![0; len + 63];
+        let start = bytes.as_ptr().align_offset(64);
+        bytes.truncate(start + len);
+        Self {
+            bytes,
+            start,
+            spare: Weak::new(),
+        }
+    }
+
+    fn into_vec(mut self) -> Vec<u8> {
+        if self.start != 0 {
+            self.bytes.copy_within(self.start.., 0);
+            self.bytes.truncate(self.bytes.len() - self.start);
+        }
+        std::mem::take(&mut self.bytes)
+    }
+}
+
+impl AsRef<[u8]> for FramePixels {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes[self.start..]
+    }
+}
+
+impl AsMut<[u8]> for FramePixels {
+    fn as_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes[self.start..]
+    }
+}
+
+impl Drop for FramePixels {
+    fn drop(&mut self) {
+        if !self.bytes.is_empty() {
+            if let Some(spare) = self.spare.upgrade() {
+                *spare.lock().unwrap() = std::mem::take(&mut self.bytes);
+            }
+        }
+    }
+}
 
 impl PlayerController {
     /// Prefer hardware rendering. False means playback is available without shaders.
@@ -84,6 +153,36 @@ impl PlayerController {
     }
 
     pub fn frame(&self, width: u32, height: u32, force: bool) -> Result<Option<Vec<u8>>, String> {
+        self.render_frame(width, height, force)
+            .map(|frame| frame.map(FramePixels::into_vec))
+    }
+
+    /// Wait for a GPU notification, or return immediately on software output.
+    /// Callers must also handle independent resize and redraw requests.
+    pub async fn wait_for_frame(&self) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(worker) = self.gpu.get() {
+            worker.wait_for_frame().await;
+        }
+    }
+
+    /// Pass the owner directly to Bytes::from_owner so the renderer can
+    /// return the allocation when the last reference to the frame is gone.
+    pub fn frame_rgba(
+        &self,
+        width: u32,
+        height: u32,
+        force: bool,
+    ) -> Result<Option<impl AsRef<[u8]> + Send + 'static>, String> {
+        self.render_frame(width, height, force)
+    }
+
+    fn render_frame(
+        &self,
+        width: u32,
+        height: u32,
+        force: bool,
+    ) -> Result<Option<FramePixels>, String> {
         if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
             return Err("Invalid frame size".into());
         }
@@ -102,9 +201,8 @@ impl PlayerController {
         }
         let mut size = [width as c_int, height as c_int];
         let mut stride = width as usize * 4;
-        // render.h requires at least pixel alignment. u32 provides it even on
-        // allocators that make no alignment guarantee for a byte buffer.
-        let mut pixels = vec![0u32; (width * height) as usize];
+        let mut frame = FramePixels::software(stride * height as usize);
+        let pixels: &mut [u32] = bytemuck::cast_slice_mut(frame.as_mut());
         let mut params = [
             MpvRenderParam {
                 param_type: SW_SIZE,
@@ -133,10 +231,10 @@ impl PlayerController {
             return Err(format!("libmpv render: {rc}"));
         }
         drop(guard);
-        for p in &mut pixels {
+        for p in pixels {
             *p |= u32::from_ne_bytes([0, 0, 0, 255]);
         }
-        Ok(Some(bytemuck::cast_slice(&pixels).to_vec()))
+        Ok(Some(frame))
     }
 }
 
@@ -144,6 +242,30 @@ impl PlayerController {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+    #[test]
+    fn readback_reuses_only_released_frames() {
+        let spare = Arc::new(Mutex::new(Vec::new()));
+        let mut first = FramePixels::acquire(&spare, 64);
+        first.as_mut().fill(42);
+        let second = FramePixels::acquire(&spare, 64);
+        assert_ne!(first.as_ref().as_ptr(), second.as_ref().as_ptr());
+        let addr = first.as_ref().as_ptr();
+        drop(first);
+        let smaller = FramePixels::acquire(&spare, 48);
+        assert_eq!(addr, smaller.as_ref().as_ptr());
+        assert_eq!(smaller.as_ref().len(), 48);
+        drop(spare);
+        assert_eq!(second.into_vec(), vec![0; 64]);
+    }
+
+    #[test]
+    fn software_pixels_are_aligned_and_tightly_packed() {
+        let mut frame = FramePixels::software(7 * 5 * 4);
+        assert_eq!(frame.as_ref().as_ptr().align_offset(64), 0);
+        frame.as_mut().fill(255);
+        assert_eq!(frame.into_vec(), vec![255; 7 * 5 * 4]);
+    }
+
     #[test]
     #[ignore = "requires libmpv"]
     fn native_play_pause_seek() {
