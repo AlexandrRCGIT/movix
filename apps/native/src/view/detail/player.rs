@@ -431,6 +431,12 @@ impl App {
                 Msg::Video(Quality(c.0))
             }));
         }
+        if let Some((w, h)) = v.state.source_size {
+            let label = v.streams.get(v.quality).map(|(q, _)| q.as_str());
+            if label.and_then(playback::quality_height) != Some(h) {
+                header = header.push(note(format!("{w}×{h}")).size(12));
+            }
+        }
         if has_list {
             header = header.push(pill(
                 self.tr("Серии", "Episodes"),

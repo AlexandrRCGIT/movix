@@ -1,5 +1,5 @@
 //! libmpv requires the same current context for create, update, render and free.
-//! Iced may request a frame on any worker, so only RGBA bytes cross this boundary.
+//! Only owned pixels or a read-only IOSurface lease cross the GL thread boundary.
 use super::surface::FramePixels;
 use super::*;
 use glow::HasContext;
@@ -11,7 +11,16 @@ use std::thread::JoinHandle;
 #[cfg_attr(target_os = "windows", path = "windows.rs")]
 mod platform;
 
-type Frame = Result<Option<FramePixels>, String>;
+#[cfg(target_os = "macos")]
+pub use platform::SharedFrame;
+
+type Frame<T> = Result<Option<T>, String>;
+
+enum Reply {
+    Rgba(mpsc::Sender<Frame<FramePixels>>),
+    #[cfg(target_os = "macos")]
+    Shared(mpsc::Sender<Frame<SharedFrame>>),
+}
 
 #[derive(Default)]
 struct Updates {
@@ -26,10 +35,14 @@ unsafe extern "C" fn mark_pending(data: *mut c_void) {
     updates.wake.notify_waiters();
 }
 
-struct Request {
-    size: [i32; 2],
-    force: bool,
-    reply: mpsc::Sender<Frame>,
+enum Request {
+    Draw {
+        size: [i32; 2],
+        force: bool,
+        reply: Reply,
+    },
+    #[cfg(target_os = "macos")]
+    ReleaseSurfaces,
 }
 
 pub(super) struct Worker {
@@ -98,6 +111,7 @@ impl Worker {
                 // Drop before Target even during unwinding.
                 let _context = RenderContext { ctx, free };
                 unsafe { callback(ctx, mark_pending, Arc::as_ptr(&updates).cast_mut().cast()) };
+                let mut last_size = [0, 0];
                 let _ = ready.send(Ok(()));
                 loop {
                     #[cfg(target_os = "windows")]
@@ -112,17 +126,37 @@ impl Worker {
                     let Ok(request) = frames.recv() else {
                         break;
                     };
+                    let (size, force, reply) = match request {
+                        Request::Draw { size, force, reply } => (size, force, reply),
+                        #[cfg(target_os = "macos")]
+                        Request::ReleaseSurfaces => {
+                            target._context.release_surfaces(&target.gl);
+                            last_size = [0, 0];
+                            continue;
+                        }
+                    };
                     // Clear before update so a notification during render survives.
                     updates.pending.store(false, Ordering::Release);
                     let dirty = unsafe { update(ctx) } & 1 != 0;
-                    let image = if dirty || request.force || target.size != request.size {
-                        target
-                            .draw(request.size, |params| unsafe { render(ctx, params) })
-                            .map(Some)
-                    } else {
-                        Ok(None)
-                    };
-                    let _ = request.reply.send(image);
+                    let redraw = dirty || force || last_size != size;
+                    let draw = |params| unsafe { render(ctx, params) };
+                    match reply {
+                        Reply::Rgba(reply) => {
+                            let frame = redraw.then(|| target.draw(size, draw)).transpose();
+                            if frame.is_ok() {
+                                last_size = size;
+                            }
+                            let _ = reply.send(frame);
+                        }
+                        #[cfg(target_os = "macos")]
+                        Reply::Shared(reply) => {
+                            let frame = redraw.then(|| target.draw_shared(size, draw)).transpose();
+                            if frame.is_ok() {
+                                last_size = size;
+                            }
+                            let _ = reply.send(frame);
+                        }
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -150,15 +184,38 @@ impl Worker {
         }
     }
 
-    pub fn frame(&self, width: u32, height: u32, force: bool) -> Frame {
+    pub fn frame(&self, width: u32, height: u32, force: bool) -> Frame<FramePixels> {
+        self.request(width, height, force, Reply::Rgba)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn frame_shared(&self, width: u32, height: u32, force: bool) -> Frame<SharedFrame> {
+        self.request(width, height, force, Reply::Shared)
+    }
+
+    /// Queue GL cleanup without waiting for the render thread under the mpv lock.
+    #[cfg(target_os = "macos")]
+    pub fn release_surfaces(&self) {
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(Request::ReleaseSurfaces);
+        }
+    }
+
+    fn request<T>(
+        &self,
+        width: u32,
+        height: u32,
+        force: bool,
+        output: impl FnOnce(mpsc::Sender<Frame<T>>) -> Reply,
+    ) -> Frame<T> {
         let (reply, result) = mpsc::channel();
         self.requests
             .as_ref()
             .ok_or("OpenGL closed")?
-            .send(Request {
+            .send(Request::Draw {
                 size: [width as i32, height as i32],
                 force,
-                reply,
+                reply: output(reply),
             })
             .map_err(|_| "OpenGL thread stopped")?;
         result.recv().map_err(|_| "OpenGL thread stopped")?
@@ -247,22 +304,19 @@ impl Target {
         Ok(())
     }
 
-    fn draw(
-        &mut self,
+    fn render_to(
+        framebuffer: glow::Framebuffer,
         size: [i32; 2],
         render: impl FnOnce(*mut MpvRenderParam) -> i32,
-    ) -> Result<FramePixels, String> {
-        if self.size != size {
-            unsafe { self.resize(size)? };
-        }
+    ) -> Result<(), String> {
         let [w, h] = size;
         let mut fbo = MpvOpenglFbo {
-            fbo: self.framebuffer.0.get() as i32,
+            fbo: framebuffer.0.get() as i32,
             w,
             h,
             internal_format: glow::RGBA8 as i32,
         };
-        // Without FLIP_Y libmpv writes the top row at y=0, first in glReadPixels.
+        // Without FLIP_Y libmpv writes the top row at y=0, first in both outputs.
         let mut params = [
             MpvRenderParam {
                 param_type: MPV_RENDER_PARAM_OPENGL_FBO,
@@ -277,6 +331,39 @@ impl Target {
         if rc < 0 {
             return Err(format!("libmpv OpenGL render: {rc}"));
         }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn draw_shared(
+        &mut self,
+        size: [i32; 2],
+        render: impl FnOnce(*mut MpvRenderParam) -> i32,
+    ) -> Result<SharedFrame, String> {
+        let (framebuffer, frame) = self._context.acquire(&self.gl, size)?;
+        Self::render_to(framebuffer, size, render)?;
+        // Metal has no GL fence to wait on. Complete all writes before publishing
+        // the lease, keeping the image on the GPU throughout.
+        unsafe {
+            self.gl.finish();
+            let error = self.gl.get_error();
+            if error != glow::NO_ERROR {
+                return Err(format!("OpenGL IOSurface render: {error:#x}"));
+            }
+        }
+        Ok(frame)
+    }
+
+    fn draw(
+        &mut self,
+        size: [i32; 2],
+        render: impl FnOnce(*mut MpvRenderParam) -> i32,
+    ) -> Result<FramePixels, String> {
+        if self.size != size {
+            unsafe { self.resize(size)? };
+        }
+        Self::render_to(self.framebuffer, size, render)?;
+        let [w, h] = size;
         // PlayerController::frame bounds each dimension to 4096.
         let mut rgba = FramePixels::acquire(&self.spare, (w * h * 4) as usize);
         unsafe {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::present::VideoFrame;
 use crate::timeline::{Action as Cue, Chapters, Prefs, Timeline};
 use movex_desktop_core::player::{Phase, PlayerController, PlayerStateDto};
 use std::time::Instant;
@@ -52,7 +53,7 @@ pub enum Control {
     Preset(usize),
     Hint(usize),
     Wake,
-    Frame(u64, Result<Handle, String>),
+    Frame(u64, Result<VideoFrame, String>),
     Play(usize),
     Sources(u64, Result<Streams, String>),
     File(PathBuf),
@@ -82,7 +83,7 @@ pub struct Video {
     pub episode: Option<usize>,
     pub streams: Streams,
     pub quality: usize,
-    pub frame: Option<Handle>,
+    pub frame: Option<VideoFrame>,
     pub state: PlayerStateDto,
     pub failed: bool,
     pub prefs: Prefs,
@@ -523,10 +524,7 @@ impl App {
                         .map(|e| e.resume(self.record(string(&self.selected["id"]))))
                         .unwrap_or_default();
                     let v = &mut self.video;
-                    let quality = streams
-                        .iter()
-                        .position(|(q, _)| q == &v.preferred_quality)
-                        .unwrap_or(0);
+                    let (streams, quality) = distinct_streams(streams, &v.preferred_quality);
                     v.streams = streams;
                     let (pos, paused) = v.voice_resume.take().unwrap_or((pos, false));
                     v.start(quality, pos, paused)
@@ -671,18 +669,19 @@ async fn next_frame(
     height: u32,
     mut force: bool,
     gpu: bool,
-) -> Result<Handle, String> {
+) -> Result<VideoFrame, String> {
     loop {
         if !force {
             player.wait_for_frame().await;
         }
         let source = player.clone();
-        let pixels = tokio::task::spawn_blocking(move || source.frame_rgba(width, height, force))
-            .await
-            .map_err(|e| e.to_string())??;
-        if let Some(pixels) = pixels {
-            let bytes = iced::advanced::graphics::core::Bytes::from_owner(pixels);
-            return Ok(Handle::from_rgba(width, height, bytes));
+        let frame = tokio::task::spawn_blocking(move || {
+            VideoFrame::read(&source, width, height, force, gpu)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        if let Some(frame) = frame {
+            return Ok(frame);
         }
         force = false;
         // The software surface has no frame callback and returns immediately.
@@ -742,7 +741,7 @@ mod tests {
         player.load_url(&path, 1, 0., false, |_| {}).unwrap();
         tokio::time::timeout(Duration::from_secs(12), async {
             let frame = |force| next_frame(player.clone(), 640, 360, force, true);
-            let first = frame(true).await.unwrap();
+            let first = frame(true).await.unwrap().rgba().unwrap();
             let Handle::Rgba {
                 pixels: initial, ..
             } = first
@@ -751,7 +750,8 @@ mod tests {
             };
             let mut changed = 0;
             while changed < 12 {
-                let Handle::Rgba { pixels, .. } = frame(false).await.unwrap() else {
+                let Handle::Rgba { pixels, .. } = frame(false).await.unwrap().rgba().unwrap()
+                else {
                     panic!()
                 };
                 assert_eq!(pixels.len(), 640 * 360 * 4);
@@ -764,7 +764,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(matches!(
-                resized,
+                resized.rgba().unwrap(),
                 Handle::Rgba {
                     width: 320,
                     height: 180,

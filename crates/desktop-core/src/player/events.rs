@@ -90,6 +90,7 @@ impl Worker {
                 "volume",
                 "seeking",
                 "width",
+                "height",
             ]
             .iter()
             .enumerate()
@@ -281,9 +282,12 @@ impl MpvRaw {
     }
 
     fn refresh(&mut self, now: Instant) {
+        let width = self.get_double("width").unwrap_or(0.) as u32;
+        let height = self.get_double("height").unwrap_or(0.) as u32;
+        let source_size = (width > 0 && height > 0).then_some((width, height));
         let ready = self.session.playback_ready
             && self.get_flag("vo-configured") == Some(true)
-            && self.get_double("width").unwrap_or(0.) > 0.;
+            && width > 0;
         let pos = self
             .get_double("time-pos")
             .unwrap_or(self.session.state.position_sec);
@@ -297,6 +301,8 @@ impl MpvRaw {
         let volume = self.get_double("volume").unwrap_or(100.);
         let s = &mut self.session;
         s.dirty |= ready != s.state.video_ready || stalled != s.state.buffering;
+        s.dirty |= source_size != s.state.source_size;
+        s.state.source_size = source_size;
         s.state.video_ready = ready;
         s.state.position_sec = pos;
         s.state.duration_sec = duration;

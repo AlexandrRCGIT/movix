@@ -4569,6 +4569,8 @@ dependencies = [
  "librqbit",
  "librqbit-dualstack-sockets",
  "movex-shared",
+ "objc2-core-foundation",
+ "objc2-io-surface",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "rusqlite",
@@ -4590,6 +4592,7 @@ dependencies = [
  "iced",
  "iced_wgpu",
  "image",
+ "metal",
  "movex-desktop-core",
  "reqwest 0.12.28",
  "rfd",
@@ -5142,7 +5145,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "dispatch2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -5276,8 +5281,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

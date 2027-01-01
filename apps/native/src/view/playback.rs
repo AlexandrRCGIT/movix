@@ -166,19 +166,18 @@ impl App {
         )
         .padding([7, 10])]
         .spacing(2);
-        let source = v.streams.get(v.quality).and_then(|(q, _)| {
-            q.split(|c: char| !c.is_ascii_digit())
-                .find_map(|s| s.parse::<u32>().ok().filter(|n| (240..=4320).contains(n)))
-        });
-        let height = source.unwrap_or(1080);
+        let source = v.state.source_size;
+        let label = v.streams.get(v.quality).map(|(q, _)| q.as_str());
+        let (width, height) = estimate_size(source, label);
         let speed = if v.state.speed > 0. {
             v.state.speed
         } else {
             1.
         };
-        let output =
-            video::render_size(self.width, self.height, self.scale, self.video.cover, true).1;
-        let load = workload(height as f64, speed, output as f64);
+        let (out_w, out_h) =
+            video::render_size(self.width, self.height, self.scale, self.video.cover, true);
+        let scale = (out_w as f64 / width).min(out_h as f64 / height);
+        let load = workload(width, height, speed, scale);
         let available = v.anime4k_available();
         let mut actions = vec![];
         for (i, mode) in modes.into_iter().enumerate() {
@@ -265,7 +264,7 @@ impl App {
                     "Восстанавливает текстуры и тонкие линии. Требует больше ресурсов видеокарты.",
                     "Restores textures and thin lines with a more demanding GPU filter.",
                 ),
-                4 if output as f64 > height as f64 * 1.2 => self.tr(
+                4 if scale > 1.2 => self.tr(
                     "Убирает шум и следы сжатия при увеличении старых записей.",
                     "Reduces noise and compression artifacts when enlarging older footage.",
                 ),
@@ -279,16 +278,15 @@ impl App {
                 ),
             }
         };
-        let assumption = if source.is_none() {
-            self.tr("Расчёт для ", "Assuming ")
-        } else {
-            ""
+        let resolution = match source {
+            Some((w, h)) => format!("{w}×{h}"),
+            None => format!("{}{height}p", self.tr("Расчёт для ", "Assuming ")),
         };
         let foot = format!(
-            "{assumption}{height}p · {speed}× · {}",
+            "{resolution} → {out_w}×{out_h} · {speed}×\n{}",
             self.tr(
-                "Оценка для 16:9. За 1× приняты «Чёткие линии» в 1080p без увеличения.",
-                "16:9 estimate. 1× is Crisp lines at 1080p without scaling."
+                "За 1× приняты «Чёткие линии» в 1080p без увеличения.",
+                "1× is Crisp lines at 1080p without scaling."
             )
         );
         body = body.push(
@@ -333,10 +331,24 @@ impl App {
     }
 }
 
+pub(super) fn quality_height(label: &str) -> Option<u32> {
+    let height = label.rsplit(['x', '×', 'X']).next()?;
+    height
+        .split(|c: char| !c.is_ascii_digit())
+        .find_map(|s| s.parse::<u32>().ok().filter(|n| (240..=4320).contains(n)))
+}
+
+fn estimate_size(source: Option<(u32, u32)>, label: Option<&str>) -> (f64, f64) {
+    if let Some((w, h)) = source {
+        return (w as f64, h as f64);
+    }
+    let h = label.and_then(quality_height).unwrap_or(1080) as f64;
+    (h * 16. / 9., h)
+}
+
 // Relative convolution count from the original UpscalePicker. This is not GPU utilization.
-fn workload(height: f64, speed: f64, output: f64) -> [f64; 5] {
+fn workload(width: f64, height: f64, speed: f64, scale: f64) -> [f64; 5] {
     let mac = cfg!(target_os = "macos");
-    let scale = output / height;
     let x2 = scale > 1.2;
     let second = if scale > 2.4 {
         (scale / 2.).powi(2).min(4.)
@@ -360,16 +372,28 @@ fn workload(height: f64, speed: f64, output: f64) -> [f64; 5] {
     let denoise =
         upscale + if mac { 63. } else { 131. } * if x2 { scale.min(2.).powi(2) } else { 1. };
     [0., fast, fast, detail + last, denoise + last]
-        .map(|n| n * (height / 1080.).powi(2) * speed / 131.)
+        .map(|n| n * width * height / (1920. * 1080.) * speed / 131.)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn decoded_size_overrides_provider_quality() {
+        let label = Some("1080p");
+        assert_eq!(estimate_size(None, label), (1920., 1080.));
+        assert_eq!(quality_height("854×480"), Some(480));
+        let (w, h) = estimate_size(Some((854, 480)), label);
+        assert_eq!((w, h), (854., 480.));
+        let load = workload(w, h, 1., (2944. / w).min(1656. / h));
+        assert_eq!(format!("{:.1}", load[1]), "0.7");
+        assert_eq!(load[1], load[2]);
+    }
+
+    #[test]
     fn estimates_follow_scale_and_speed() {
-        assert_eq!(video::PRESETS.len(), workload(720., 1., 1080.).len());
-        assert_eq!(workload(1080., 1., 1080.)[1], 1.);
-        assert_eq!(workload(1080., 2., 2160.)[1], 4.);
-        assert!(workload(720., 1., 2160.)[3] > workload(720., 1., 1080.)[3]);
+        assert_eq!(video::PRESETS.len(), workload(1280., 720., 1., 1.5).len());
+        assert_eq!(workload(1920., 1080., 1., 1.)[1], 1.);
+        assert_eq!(workload(1920., 1080., 2., 2.)[1], 4.);
+        assert!(workload(1280., 720., 1., 3.)[3] > workload(1280., 720., 1., 1.5)[3]);
     }
 }

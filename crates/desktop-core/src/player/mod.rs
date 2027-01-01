@@ -65,6 +65,9 @@ pub struct PlayerStateDto {
     pub target_sec: f64,
     pub initialized: bool,
     pub video_ready: bool,
+    /// Decoded pixel dimensions for the native player, before upscaling.
+    #[serde(skip)]
+    pub source_size: Option<(u32, u32)>,
     pub position_sec: f64,
     pub duration_sec: f64,
     pub paused: bool,
@@ -85,6 +88,7 @@ impl Default for PlayerStateDto {
             target_sec: 10.,
             initialized: false,
             video_ready: false,
+            source_size: None,
             position_sec: 0.0,
             duration_sec: 0.0,
             paused: true,
@@ -835,6 +839,11 @@ impl PlayerController {
             mpv.session.state = PlayerStateDto::default();
             mpv.command(&["stop"])?;
         }
+        drop(guard);
+        #[cfg(target_os = "macos")]
+        if let Some(worker) = self.gpu.get() {
+            worker.release_surfaces();
+        }
         Ok(true)
     }
 
@@ -848,3 +857,5 @@ impl PlayerController {
 }
 
 mod surface;
+#[cfg(target_os = "macos")]
+pub use surface::SharedFrame;

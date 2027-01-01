@@ -1,4 +1,6 @@
-//! GPU and software libmpv output for Iced RGBA textures.
+//! GPU and software libmpv output for native textures.
+#[cfg(target_os = "macos")]
+pub use super::gpu::SharedFrame;
 use super::*;
 use std::sync::Weak;
 
@@ -177,15 +179,36 @@ impl PlayerController {
         self.render_frame(width, height, force)
     }
 
+    /// Render into a leased BGRA8 IOSurface on macOS. If sharing is unavailable,
+    /// call frame_rgba with force=true since libmpv may have consumed the update.
+    #[cfg(target_os = "macos")]
+    pub fn frame_shared(
+        &self,
+        width: u32,
+        height: u32,
+        force: bool,
+    ) -> Result<Option<SharedFrame>, String> {
+        Self::validate_frame_size(width, height)?;
+        self.gpu
+            .get()
+            .ok_or("IOSurface requires OpenGL")?
+            .frame_shared(width, height, force)
+    }
+
+    fn validate_frame_size(width: u32, height: u32) -> Result<(), String> {
+        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+            return Err("Invalid frame size".into());
+        }
+        Ok(())
+    }
+
     fn render_frame(
         &self,
         width: u32,
         height: u32,
         force: bool,
     ) -> Result<Option<FramePixels>, String> {
-        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
-            return Err("Invalid frame size".into());
-        }
+        Self::validate_frame_size(width, height)?;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(worker) = self.gpu.get() {
             return worker.frame(width, height, force);
@@ -276,6 +299,91 @@ mod tests {
     #[ignore = "requires libmpv, OpenGL and Anime4K shader resources"]
     fn native_gpu_play_pause_seek_anime4k() {
         exercise_playback(true);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires libmpv, accelerated CGL and IOSurface"]
+    fn native_iosurface_matches_rgba() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("colors.y4m");
+        // Red above blue makes both Y inversion and BGRA swizzles visible.
+        let mut clip = b"YUV4MPEG2 W160 H88 F24:1 Ip A1:1 C420jpeg\n".to_vec();
+        for _ in 0..48 {
+            clip.extend_from_slice(b"FRAME\n");
+            for (top, bottom, half) in [(81, 41, 160 * 44), (90, 240, 80 * 22), (240, 110, 80 * 22)]
+            {
+                clip.resize(clip.len() + half, top);
+                clip.resize(clip.len() + half, bottom);
+            }
+        }
+        std::fs::write(&path, clip).unwrap();
+        let player = PlayerController::new();
+        assert!(player.init_video_surface().unwrap());
+        player
+            .load_url(path.to_str().unwrap(), 1, 0., true, |_| {})
+            .unwrap();
+        // Exercise non-aligned row strides and rendering while paused.
+        let (w, h) = (322, 178);
+        let start = Instant::now();
+        let first = loop {
+            let frame = player.frame_shared(w, h, false).unwrap();
+            if let Some(frame) = frame {
+                let pixels = frame.to_rgba().unwrap();
+                if pixels[4 * (w * 40 + w / 2) as usize] > 200
+                    && pixels[4 * (w * 135 + w / 2) as usize + 2] > 200
+                {
+                    break frame;
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "missing red/blue frame: {:?}",
+                player.get_state()
+            );
+            std::thread::sleep(Duration::from_millis(16));
+        };
+        let reference = player.frame_rgba(w, h, true).unwrap().unwrap();
+        let compare = |frame: &SharedFrame| {
+            assert_eq!((frame.width(), frame.height()), (w, h));
+            let pixels = frame.to_rgba().unwrap();
+            assert_eq!(pixels.len(), reference.as_ref().len());
+            let max_error = pixels
+                .iter()
+                .zip(reference.as_ref())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(max_error <= 1, "maximum RGBA difference: {max_error}");
+        };
+        compare(&first);
+        let clone = first.clone();
+        let id = first.id();
+        let address = first.as_ptr();
+        drop(first);
+        let second = player.frame_shared(w, h, true).unwrap().unwrap();
+        assert_ne!(second.as_ptr(), address);
+        compare(&second);
+        drop(clone);
+        let recycled = player.frame_shared(w, h, true).unwrap().unwrap();
+        assert_eq!(recycled.as_ptr(), address);
+        assert_ne!(recycled.id(), id);
+        let resized = player.frame_shared(640, 352, false).unwrap().unwrap();
+        assert_eq!((resized.width(), resized.height()), (640, 352));
+        let fourth = player.frame_shared(640, 352, true).unwrap().unwrap();
+        assert_ne!(fourth.as_ptr(), resized.as_ptr());
+        assert_eq!(
+            player.frame_shared(w, h, true).unwrap_err(),
+            SharedFrame::POOL_BUSY
+        );
+        assert!(player.frame_rgba(w, h, true).unwrap().is_some());
+        drop(fourth);
+        let recovered = player.frame_shared(w, h, true).unwrap().unwrap();
+        compare(&recovered);
+        assert!(player.stop(1).unwrap());
+        // A subsequent request waits behind stop's asynchronous GL cleanup.
+        let _ = player.frame_shared(w, h, true).unwrap();
+        compare(&recycled);
     }
 
     fn exercise_playback(gpu: bool) {

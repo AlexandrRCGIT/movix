@@ -291,6 +291,32 @@ fn valid_path(path: &str) -> bool {
         && !["%2f", "%5c", "%2e", "%25"].iter().any(|v| raw.contains(v))
 }
 pub type Streams = Vec<(String, String)>;
+/// Some Kodik responses label one playlist as both 720p and 480p.
+/// Preserve the requested URL, but only offer its lowest advertised height.
+/// Keep signed query strings intact: different URLs may be different renditions.
+pub fn distinct_streams(streams: Streams, preferred: &str) -> (Streams, usize) {
+    let selected = streams
+        .iter()
+        .find(|(q, _)| q == preferred)
+        .map(|(_, url)| url.clone());
+    let mut unique: Streams = Vec::new();
+    for (quality, url) in streams {
+        if let Some((label, _)) = unique.iter_mut().find(|(_, u)| *u == url) {
+            let height = |s: &str| s.strip_suffix('p')?.parse::<u32>().ok();
+            if matches!((height(&quality),height(label)),(Some(a),Some(b)) if a<b) {
+                *label = quality;
+            }
+        } else {
+            unique.push((quality, url));
+        }
+    }
+    let index = unique
+        .iter()
+        .position(|(_, url)| Some(url) == selected.as_ref())
+        .unwrap_or(0);
+    (unique, index)
+}
+
 pub async fn resolve(root: PathBuf, server: String, ep: Episode) -> Result<Streams, String> {
     let sources = if let Some(path) = ep.path {
         let origin = catalog_sync::catalog_origin(root, server, false)
@@ -323,6 +349,25 @@ pub async fn resolve(root: PathBuf, server: String, ep: Episode) -> Result<Strea
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn duplicate_quality_keeps_preferred_stream_and_distinct_urls() {
+        let streams = vec![
+            ("1080p".into(), "master".into()),
+            ("720p".into(), "episode?a".into()),
+            ("480p".into(), "episode?a".into()),
+            ("360p".into(), "episode?b".into()),
+        ];
+        for requested in ["720p", "480p"] {
+            let (options, index) = distinct_streams(streams.clone(), requested);
+            assert_eq!(options.len(), 3);
+            assert_eq!(index, 1);
+            assert_eq!(options[index].0, "480p");
+            assert_eq!(options[2].1, "episode?b");
+        }
+        let (options, index) = distinct_streams(streams[..2].to_vec(), "720p");
+        assert_eq!(options[index].0, "720p");
+    }
+
     #[test]
     fn exact_episode() {
         let episodes: Vec<_> = (1..=12)
