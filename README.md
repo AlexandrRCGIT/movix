@@ -1,5 +1,7 @@
 # MoveX
 
+[ТЗ на оптимизацию нативного клиента, замеры и порядок продолжения работы](docs/reborn/PERFORMANCE.md) · ветка `disign-reborn`, база `e84f63d`.
+
 В ветке `disign-reborn` основной клиент AnimeView для Windows и macOS написан на Rust с Iced и libmpv. Для запуска из корня выполните `cargo run --locked -p movex-native`. На macOS установите mpv через Homebrew. На Windows поместите `libmpv-2.dll` рядом с исполняемым файлом.
 
 [Снимки нативного интерфейса и сборка](docs/reborn/README.md) · [Техническое задание](docs/reborn/SPEC.md) · [Ревью и приёмка](docs/reborn/REVIEW.md)
