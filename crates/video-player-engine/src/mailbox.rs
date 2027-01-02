@@ -10,10 +10,19 @@ pub struct DisplayFrame {
     pub cover: bool,
 }
 
-#[derive(Default)]
 struct State {
     generation: u64,
     latest: Option<DisplayFrame>,
+    visible: bool,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            latest: None,
+            visible: true,
+        }
+    }
 }
 struct Inner {
     state: Mutex<State>,
@@ -46,6 +55,16 @@ impl FrameMailbox {
     pub fn take_latest(&self) -> Option<DisplayFrame> {
         self.0.state.lock().unwrap().latest.take()
     }
+    /// Stop packing/uploading frames when the UI is hidden, without interrupting playback.
+    /// On restoration the UI requests a redraw of the player's retained frame.
+    pub fn set_visible(&self, visible: bool) {
+        let mut state = self.0.state.lock().unwrap();
+        state.visible = visible;
+        if !visible {
+            state.latest = None;
+        }
+    }
+
     /// Stop/close invalidates any stale producer. The UI also clears its displayed image.
     pub fn clear(&self) {
         self.invalidate();
@@ -55,8 +74,11 @@ impl FrameMailbox {
         state.generation = state.generation.wrapping_add(1);
         state.latest = None;
         let generation = state.generation;
+        let should_notify = state.visible;
         drop(state);
-        (self.0.notify)();
+        if should_notify {
+            (self.0.notify)();
+        }
         generation
     }
 }
@@ -73,12 +95,15 @@ impl VideoSink for MailboxSink {
 
     fn present(&mut self, frame: &Video, cover: bool) -> Result<()> {
         let inner = &self.mailbox.0;
-        if inner.state.lock().unwrap().generation != self.generation {
-            return Ok(());
+        {
+            let state = inner.state.lock().unwrap();
+            if state.generation != self.generation || !state.visible {
+                return Ok(());
+            }
         }
         let display = pack(frame, cover)?;
         let mut state = inner.state.lock().unwrap();
-        if state.generation != self.generation {
+        if state.generation != self.generation || !state.visible {
             return Ok(());
         }
         let should_notify = state.latest.is_none();
@@ -186,6 +211,40 @@ mod tests {
         new.present(&frame(3.), false).unwrap();
         assert!(m.take_latest().is_none());
     }
+    #[test]
+    fn hidden_sink_discards_pending_frames_without_copy_or_wake() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let copy = calls.clone();
+        let m = FrameMailbox::with_notifier(move || {
+            copy.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut sink = m.sink();
+        sink.present(&frame(1.), false).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        m.set_visible(false);
+        assert!(m.take_latest().is_none());
+        let mut invalid = frame(2.);
+        invalid.stride = 0;
+        // Invalid source would fail validation if it was packed.
+        sink.present(&invalid, false).unwrap();
+        assert!(m.take_latest().is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Sessions started or cleared while hidden don't wake the UI either.
+        m.clear();
+        let mut sink = m.sink();
+        sink.present(&invalid, false).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        m.set_visible(true);
+        assert!(m.take_latest().is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        sink.present(&frame(3.), false).unwrap();
+        assert_eq!(m.take_latest().unwrap().pts, 3.);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
     #[test]
     fn rejects_truncated_and_invalid_stride() {
         let m = FrameMailbox::default();

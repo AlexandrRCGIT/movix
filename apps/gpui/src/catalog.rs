@@ -1,0 +1,1812 @@
+//! Native catalog views backed by the existing SQLite catalog and account services.
+//! Network and storage work runs on a separate Tokio executor.
+use crate::{AnimeView, Page};
+use gpui::{
+    div, img, prelude::*, px, rgb, AnyElement, ClickEvent, Context, Div, FocusHandle, KeyDownEvent,
+    RenderImage, Window,
+};
+use movex_desktop_core::{
+    accounts::{self, Action},
+    catalog_sync as service,
+    image_cache::{ImageCache, ImageCacheStats, DEFAULT_CACHE_LIMIT_BYTES},
+    providers::{anilibria::AniLibriaProvider, kodik, AnimeProvider},
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
+
+const SIZE: usize = 24;
+const BG: u32 = 0x101013;
+const PANEL: u32 = 0x28282d;
+const MUTED: u32 = 0xa7a7b0;
+const BLUE: u32 = 0x70b7ff;
+const MIB: u64 = 1024 * 1024;
+const CACHE_LIMITS: [u64; 3] = [200 * MIB, 500 * MIB, 1024 * MIB];
+const WATCH_STATUSES: [(&str, &str); 6] = [
+    ("", "Без статуса"),
+    ("planned", "В планах"),
+    ("watching", "Смотрю"),
+    ("completed", "Просмотрено"),
+    ("on_hold", "Отложено"),
+    ("dropped", "Брошено"),
+];
+
+fn prefs_path(root: &std::path::Path) -> PathBuf {
+    root.join("gpui-preferences.json")
+}
+fn read_prefs(root: &std::path::Path) -> Value {
+    use std::io::Read;
+    std::fs::File::open(prefs_path(root))
+        .ok()
+        .and_then(|f| {
+            let mut buf = Vec::new();
+            f.take(8193).read_to_end(&mut buf).ok()?;
+            if buf.len() > 8192 {
+                return None;
+            }
+            serde_json::from_slice(&buf).ok()
+        })
+        .unwrap_or(Value::Null)
+}
+fn write_prefs(root: &std::path::Path, value: &Value) -> Result<(), String> {
+    std::fs::create_dir_all(root).map_err(|_| "Не удалось сохранить настройки".to_owned())?;
+    let target = prefs_path(root);
+    let tmp = root.join("gpui-preferences.json.tmp");
+    let bytes =
+        serde_json::to_vec(value).map_err(|_| "Не удалось сохранить настройки".to_owned())?;
+    std::fs::write(&tmp, bytes)
+        .and_then(|_| std::fs::rename(&tmp, &target))
+        .map_err(|_| "Не удалось сохранить настройки".to_owned())
+}
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("Tokio runtime")
+    })
+}
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn s(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn n(v: &Value) -> String {
+    v.as_str()
+        .map(str::to_owned)
+        .or_else(|| v.as_u64().map(|n| n.to_string()))
+        .unwrap_or_default()
+}
+fn name(v: &Value) -> String {
+    ["title_ru", "title_en", "title_orig"]
+        .iter()
+        .filter_map(|k| v[*k].as_str())
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or("Без названия")
+        .to_owned()
+}
+fn compact(v: &Value) -> Value {
+    let mut out = json!({});
+    for key in [
+        "id",
+        "provider",
+        "title_ru",
+        "title_en",
+        "year",
+        "season",
+        "status",
+        "episodes_count",
+        "genres",
+    ] {
+        out[key] = v[key].clone();
+    }
+    out
+}
+fn action(
+    id: impl Into<String>,
+    label: impl Into<String>,
+    selected: bool,
+    cx: &Context<AnimeView>,
+    f: impl Fn(&mut AnimeView, &mut Window, &mut Context<AnimeView>) + 'static,
+) -> AnyElement {
+    div()
+        .id(Into::<String>::into(id))
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(rgb(if selected { 0x34495c } else { PANEL }))
+        .text_color(rgb(if selected { BLUE } else { 0xf6f6f8 }))
+        .hover(|style| style.bg(rgb(0x3d3d42)))
+        .cursor_pointer()
+        .child(Into::<String>::into(label))
+        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| f(a, w, cx)))
+        .into_any_element()
+}
+fn header(text: impl Into<String>) -> Div {
+    div().text_size(px(26.)).child(Into::<String>::into(text))
+}
+fn note(text: impl Into<String>) -> Div {
+    div()
+        .text_color(rgb(MUTED))
+        .text_size(px(13.))
+        .child(Into::<String>::into(text))
+}
+fn valid_path(path: &str) -> bool {
+    let raw = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ["/serial/", "/seria/", "/video/"].iter().any(|prefix| {
+        raw.strip_prefix(prefix)
+            .is_some_and(|r| !r.is_empty() && !r.starts_with('/'))
+    }) && !path.chars().any(|c| c <= ' ' || c == '\\')
+        && !raw.split('/').any(|p| matches!(p, "." | ".."))
+        && !["%2f", "%5c", "%2e", "%25"].iter().any(|v| raw.contains(v))
+}
+#[derive(Clone)]
+struct Episode {
+    provider: String,
+    release: String,
+    label: String,
+    id: String,
+    season: String,
+    path: Option<String>,
+    title: String,
+}
+fn episodes(details: &Value) -> Vec<Episode> {
+    let mut result = Vec::new();
+    for src in list(&details["sources"])
+        .iter()
+        .filter(|s| s["available"] == true)
+    {
+        let p = s(&src["provider"]);
+        if !matches!(p, "kodik" | "anilibria") {
+            continue;
+        }
+        let release = n(&src["material_id"]);
+        let voice = if p == "kodik" {
+            s(&src["translation"]["title"])
+        } else {
+            s(&src["title_ru"])
+        };
+        for season in list(&src["seasons"])
+            .iter()
+            .filter(|s| s["available"] == true)
+        {
+            for ep in list(&season["episodes"])
+                .iter()
+                .filter(|e| e["available"] == true)
+            {
+                let path = if p == "kodik" {
+                    let path = s(&ep["player"]["path"]);
+                    if ep["player"]["origin_key"] != "kodik_player" || !valid_path(path) {
+                        continue;
+                    }
+                    Some(path.to_owned())
+                } else {
+                    None
+                };
+                let label = n(&ep["label"]);
+                let sl = n(&season["label"]);
+                result.push(Episode {
+                    provider: p.into(),
+                    release: release.clone(),
+                    label: label.clone(),
+                    id: n(&ep["id"]),
+                    season: sl.clone(),
+                    path,
+                    title: format!("{p} · {voice} · {sl}/{label} {}", s(&ep["title"])),
+                });
+            }
+        }
+        let film = s(&src["player"]["path"]);
+        if p == "kodik"
+            && list(&src["seasons"]).is_empty()
+            && src["player"]["origin_key"] == "kodik_player"
+            && film.starts_with("/video/")
+            && valid_path(film)
+        {
+            result.push(Episode {
+                provider: p.into(),
+                release: release.clone(),
+                label: "1".into(),
+                id: release.clone(),
+                season: "1".into(),
+                path: Some(film.into()),
+                title: format!("{p} · {voice} · Фильм"),
+            });
+        }
+    }
+    result.sort_by_key(|e| {
+        (
+            e.provider.clone(),
+            e.release.clone(),
+            e.season.parse::<u32>().unwrap_or(u32::MAX),
+            e.label.parse::<u32>().unwrap_or(u32::MAX),
+        )
+    });
+    result
+}
+async fn resolve(
+    root: PathBuf,
+    server: String,
+    ep: Episode,
+) -> Result<Vec<(String, String)>, String> {
+    let results = if let Some(path) = ep.path {
+        let origin = service::catalog_origin(root, server, false)
+            .await?
+            .ok_or("Источник недоступен")?;
+        let url = reqwest::Url::parse(&origin).map_err(|_| "Неверный источник")?;
+        if url.scheme() != "https"
+            || url.origin().ascii_serialization() != origin
+            || !valid_path(&path)
+        {
+            return Err("Неверный источник".into());
+        }
+        kodik::extract_m3u8_sources(&reqwest::Client::new(), &format!("{origin}{path}")).await?
+    } else {
+        AniLibriaProvider::new()
+            .get_stream_sources(&ep.release, ep.label.parse().unwrap_or(1), Some(&ep.id))
+            .await?
+    };
+    let mut streams = Vec::new();
+    for r in results {
+        if (r.url.starts_with("https://") || r.url.starts_with("http://"))
+            && !streams.iter().any(|(_, u): &(String, String)| u == &r.url)
+        {
+            streams.push((r.quality, r.url));
+        }
+    }
+    if streams.is_empty() {
+        Err("Прямой поток недоступен".into())
+    } else {
+        Ok(streams)
+    }
+}
+
+pub struct Catalog {
+    root: PathBuf,
+    server: String,
+    cache: Arc<ImageCache>,
+    cache_limit: u64,
+    cache_stats: Option<ImageCacheStats>,
+    cache_busy: bool,
+    confirm_cache_clear: bool,
+    settings_notice: Option<String>,
+    images: HashMap<String, Arc<RenderImage>>,
+    pending_images: HashMap<String, (u64, tokio::task::AbortHandle)>,
+    art_revision: u64,
+    wanted_images: HashSet<String>,
+    art_page: Page,
+    art_suspended: bool,
+    focus: FocusHandle,
+    username_focus: FocusHandle,
+    password_focus: FocusHandle,
+    username: String,
+    password: String,
+    register: bool,
+    account_queue: VecDeque<(String, Action)>,
+    query: String,
+    page_data: Value,
+    profile_data: Value,
+    saved: Value,
+    offset: usize,
+    status: usize,
+    source: usize,
+    era: usize,
+    length: usize,
+    rating: usize,
+    sort: usize,
+    genres: Vec<String>,
+    list_mode: bool,
+    show_filters: bool,
+    library_filter: usize,
+    library_offset: usize,
+    feature: usize,
+    revision: u64,
+    detail_revision: u64,
+    loading: bool,
+    syncing: bool,
+    account_busy: bool,
+    error: Option<String>,
+    selected: Option<Value>,
+    detail: Value,
+    streams: Vec<(String, String)>,
+    resolving: bool,
+    selected_episode: Option<Episode>,
+    playing: Option<(Value, Episode)>,
+    catalog_status: service::Status,
+}
+impl Catalog {
+    pub fn new(cx: &mut Context<AnimeView>) -> Self {
+        let root = std::env::var_os("MOVEX_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("APPDATA")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("app.movex.gpui")
+            });
+        let server = service::address(
+            &std::env::var("MOVEX_SERVER_URL").unwrap_or_else(|_| "https://anime-view.org".into()),
+        )
+        .unwrap_or_else(|_| "https://anime-view.org".into());
+        let prefs = read_prefs(&root);
+        let cache_limit = prefs["cache_limit_bytes"]
+            .as_u64()
+            .filter(|n| CACHE_LIMITS.contains(n))
+            .unwrap_or(DEFAULT_CACHE_LIMIT_BYTES);
+        let cache = Arc::new(ImageCache::new(
+            root.join("gpui-artwork"),
+            cache_limit,
+            reqwest::Client::new(),
+        ));
+        Self {
+            root,
+            server,
+            cache,
+            cache_limit,
+            cache_stats: None,
+            cache_busy: false,
+            confirm_cache_clear: false,
+            settings_notice: None,
+            focus: cx.focus_handle(),
+            username_focus: cx.focus_handle(),
+            password_focus: cx.focus_handle(),
+            username: String::new(),
+            password: String::new(),
+            register: false,
+            account_queue: VecDeque::new(),
+            images: HashMap::new(),
+            pending_images: HashMap::new(),
+            art_revision: 0,
+            wanted_images: HashSet::new(),
+            art_page: Page::Catalog,
+            art_suspended: false,
+            query: String::new(),
+            page_data: Value::Null,
+            profile_data: Value::Null,
+            saved: Value::Null,
+            offset: 0,
+            status: 0,
+            source: 0,
+            era: 0,
+            length: 0,
+            rating: 0,
+            sort: 0,
+            genres: Vec::new(),
+            list_mode: prefs["list_mode"].as_bool().unwrap_or(false),
+            show_filters: prefs["show_filters"].as_bool().unwrap_or(false),
+            library_filter: 0,
+            library_offset: 0,
+            feature: 0,
+            revision: 0,
+            detail_revision: 0,
+            loading: false,
+            syncing: false,
+            account_busy: false,
+            error: None,
+            selected: None,
+            detail: Value::Null,
+            streams: Vec::new(),
+            resolving: false,
+            selected_episode: None,
+            playing: None,
+            catalog_status: Default::default(),
+        }
+    }
+    fn request(&self) -> Value {
+        let mut weights = std::collections::BTreeMap::new();
+        if self.sort == 5 {
+            for record in list(&self.profile_data["records"]) {
+                for genre in list(&record["summary"]["genres"])
+                    .iter()
+                    .filter_map(Value::as_str)
+                {
+                    *weights.entry(genre).or_insert(0_u32) +=
+                        if record["favorite"] == true { 2 } else { 1 };
+                }
+            }
+        }
+        json!({"query":self.query.trim(),"weights":weights,"offset":self.offset,"limit":SIZE,"filters":{"genres":self.genres,"source":self.source,"status":self.status,"era":self.era,"length":self.length,"rating":self.rating,"sort":self.sort}})
+    }
+    fn fetch(&mut self, cx: &mut Context<AnimeView>) {
+        self.revision += 1;
+        let revision = self.revision;
+        self.loading = true;
+        let root = self.root.clone();
+        let server = self.server.clone();
+        let request = self.request();
+        let task =
+            runtime().spawn(async move { service::catalog_page(root, server, request).await });
+        cx.spawn(async move |entity, cx| {
+            let result = task
+                .await
+                .map_err(|_| "Каталог недоступен".to_owned())
+                .and_then(|r| r);
+            let _ = entity.update(cx, |a, cx| {
+                let cat = &mut a.catalog;
+                if cat.revision != revision {
+                    return;
+                }
+                cat.loading = false;
+                match result {
+                    Ok(data) => {
+                        cat.page_data = data;
+                        cat.feature = 0;
+                        cat.fetch_art(cx);
+                    }
+                    Err(e) => cat.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    pub fn refresh(&mut self, mode: &str, cx: &mut Context<AnimeView>) {
+        self.fetch(cx);
+        if self.syncing {
+            return;
+        }
+        self.syncing = true;
+        let root = self.root.clone();
+        let server = self.server.clone();
+        let mode = mode.to_owned();
+        let task = runtime().spawn(async move { service::catalog_sync(root, server, mode).await });
+        cx.spawn(async move |entity, cx| {
+            let result = task
+                .await
+                .map_err(|_| "Синхронизация недоступна".to_owned())
+                .and_then(|r| r);
+            let _ = entity.update(cx, |a, cx| {
+                let cat = &mut a.catalog;
+                cat.syncing = false;
+                match result {
+                    Ok(status) => {
+                        cat.catalog_status = status;
+                        cat.fetch(cx);
+                    }
+                    Err(e) => cat.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub fn show_page(&mut self, page: Page, cx: &mut Context<AnimeView>) {
+        if self.art_page != page {
+            self.library_offset = 0;
+        }
+        self.art_page = page;
+        self.art_suspended = page == Page::Player;
+        if page != Page::Account {
+            self.password.clear();
+        }
+        self.fetch_art(cx);
+        if page == Page::Settings {
+            self.update_cache_settings(None, cx);
+        } else {
+            self.confirm_cache_clear = false;
+        }
+    }
+    pub fn suspend_art(&mut self, cx: &mut Context<AnimeView>) {
+        self.art_suspended = true;
+        self.fetch_art(cx);
+    }
+    pub fn resume_art(&mut self, cx: &mut Context<AnimeView>) {
+        self.art_suspended = false;
+        if self.art_page == Page::Player {
+            self.art_page = Page::Catalog;
+        }
+        self.fetch_art(cx);
+    }
+    fn fetch_art(&mut self, cx: &mut Context<AnimeView>) {
+        let mut urls = Vec::<String>::new();
+        if !self.art_suspended {
+            match self.art_page {
+                Page::Catalog | Page::Favorites | Page::History if self.selected.is_some() => {
+                    let t = self.selected.as_ref().unwrap();
+                    for key in ["poster_url", "backdrop"] {
+                        if let Some(url) = t[key].as_str() {
+                            urls.push(url.to_owned());
+                        }
+                    }
+                }
+                Page::Catalog => {
+                    urls.extend(
+                        list(&self.page_data["titles"])
+                            .iter()
+                            .filter_map(|t| t["poster_url"].as_str().map(str::to_owned)),
+                    );
+                    if let Some(t) = list(&self.page_data["featured"]).get(self.feature) {
+                        if let Some(url) = t["backdrop"].as_str() {
+                            urls.push(url.to_owned());
+                        }
+                    }
+                }
+                Page::Favorites | Page::History => {
+                    let favorites = self.art_page == Page::Favorites;
+                    urls.extend(
+                        list(&self.profile_data["records"])
+                            .iter()
+                            .filter(|r| self.library_match(r, favorites))
+                            .skip(self.library_offset)
+                            .take(SIZE)
+                            .filter_map(|r| {
+                                self.saved
+                                    .get(s(&r["title_id"]))
+                                    .and_then(|t| t["poster_url"].as_str())
+                                    .map(str::to_owned)
+                            }),
+                    );
+                }
+                _ => (),
+            }
+        }
+        urls.retain(|url| url.starts_with(&format!("{}/api/v1/media/", self.server)));
+        urls.sort();
+        urls.dedup();
+        urls.truncate(26);
+        self.wanted_images = urls.iter().cloned().collect();
+        let wanted = &self.wanted_images;
+        self.pending_images.retain(|url, (_, task)| {
+            let keep = wanted.contains(url);
+            if !keep {
+                task.abort();
+            }
+            keep
+        });
+        self.images.retain(|url, image| {
+            let keep = wanted.contains(url);
+            // RenderImage is explicit; don't leave an old decoded atlas entry behind.
+            if !keep {
+                cx.drop_image(image.clone(), None);
+            }
+            keep
+        });
+        for url in urls {
+            if self.images.contains_key(&url) || self.pending_images.contains_key(&url) {
+                continue;
+            }
+            self.art_revision += 1;
+            let revision = self.art_revision;
+            let cache = self.cache.clone();
+            let fetch_url = url.clone();
+            let task = runtime().spawn(async move {
+                static SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+                let _permit = SLOTS
+                    .get_or_init(|| tokio::sync::Semaphore::new(2))
+                    .acquire()
+                    .await
+                    .ok()?;
+                let (bytes, _) = cache.get_or_fetch(&fetch_url).await.ok()?;
+                let backdrop = fetch_url.ends_with("/1920");
+                tokio::task::spawn_blocking(move || {
+                    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+                        .with_guessed_format()
+                        .ok()?;
+                    let mut limits = image::Limits::default();
+                    limits.max_image_width = Some(3840);
+                    limits.max_image_height = Some(3840);
+                    limits.max_alloc = Some(64 * 1024 * 1024);
+                    reader.limits(limits);
+                    let source = reader.decode().ok()?;
+                    let (w, h) = if backdrop { (1152, 648) } else { (360, 480) };
+                    let mut rgba = if source.width() > w || source.height() > h {
+                        source.thumbnail(w, h).to_rgba8()
+                    } else {
+                        source.to_rgba8()
+                    };
+                    // GPUI RenderImage expects BGRA; RgbaImage is only its byte container.
+                    for pixel in rgba.pixels_mut() {
+                        pixel.0.swap(0, 2);
+                    }
+                    Some(Arc::new(RenderImage::new(smallvec::smallvec![
+                        image::Frame::new(rgba)
+                    ])))
+                })
+                .await
+                .ok()
+                .flatten()
+            });
+            self.pending_images
+                .insert(url.clone(), (revision, task.abort_handle()));
+            cx.spawn(async move |entity, cx| {
+                let result = task.await.ok().flatten();
+                let _ = entity.update(cx, |a, cx| {
+                    let cat = &mut a.catalog;
+                    if cat.pending_images.get(&url).map(|p| p.0) != Some(revision) {
+                        return;
+                    }
+                    cat.pending_images.remove(&url);
+                    if cat.wanted_images.contains(&url) {
+                        if let Some(image) = result {
+                            cat.images.insert(url, image);
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+    pub fn profile(&mut self, action: Action, cx: &mut Context<AnimeView>) {
+        let owner = self.profile_data["user"]["id"]
+            .as_str()
+            .unwrap_or("guest")
+            .to_owned();
+        self.account_queue.push_back((owner, action));
+        self.drain_profile(cx);
+    }
+    fn drain_profile(&mut self, cx: &mut Context<AnimeView>) {
+        if self.account_busy {
+            return;
+        }
+        let Some((owner, action)) = self.account_queue.pop_front() else {
+            return;
+        };
+        self.account_busy = true;
+        let root = self.root.clone();
+        let server = self.server.clone();
+        let task = runtime().spawn(async move {
+            let result = accounts::profile(root.clone(), server.clone(), owner, action).await?;
+            let ids = list(&result["records"])
+                .iter()
+                .filter_map(|r| r["title_id"].as_str().map(str::to_owned))
+                .collect();
+            let saved = service::catalog_resolve(root, server, ids)
+                .await
+                .unwrap_or(Value::Null);
+            Ok::<_, String>((result, saved))
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task
+                .await
+                .map_err(|_| "Профиль недоступен".to_owned())
+                .and_then(|r| r);
+            let _ = entity.update(cx, |a, cx| {
+                let cat = &mut a.catalog;
+                cat.account_busy = false;
+                match result {
+                    Ok((data, saved)) => {
+                        cat.error = match s(&data["error"]) {
+                            "credentials" => Some("Неверный логин или пароль".into()),
+                            "taken" => Some("Логин занят".into()),
+                            "network" => Some("Сервер недоступен".into()),
+                            "" => None,
+                            _ => Some("Не удалось выполнить действие профиля".into()),
+                        };
+                        cat.profile_data = data;
+                        cat.saved = saved;
+                        cat.fetch_art(cx);
+                    }
+                    Err(_) => cat.error = Some("Не удалось обновить профиль".into()),
+                }
+                cat.drain_profile(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn record(&self, id: &str) -> &Value {
+        list(&self.profile_data["records"])
+            .iter()
+            .find(|r| r["title_id"] == id)
+            .unwrap_or(&Value::Null)
+    }
+    fn bookmark(&mut self, title: &Value, cx: &mut Context<AnimeView>) {
+        let id = s(&title["id"]).to_owned();
+        if id.is_empty() {
+            return;
+        }
+        let favorite = self.record(&id)["favorite"] != true;
+        self.profile(
+            Action::Change {
+                id,
+                patch: json!({"favorite":favorite,"summary":compact(title)}),
+            },
+            cx,
+        );
+    }
+    pub fn reset_detail(&mut self) {
+        self.detail_revision += 1;
+        self.selected = None;
+        self.detail = Value::Null;
+        self.streams.clear();
+        self.resolving = false;
+        self.selected_episode = None;
+    }
+    fn open(&mut self, title: Value, cx: &mut Context<AnimeView>) {
+        self.reset_detail();
+        let revision = self.detail_revision;
+        let id = s(&title["id"]).to_owned();
+        if id.is_empty() {
+            return;
+        }
+        self.selected = Some(title);
+        self.fetch_art(cx);
+        let root = self.root.clone();
+        let server = self.server.clone();
+        let task = runtime().spawn(async move { service::catalog_title(root, server, id).await });
+        cx.spawn(async move |entity, cx| {
+            let result = task
+                .await
+                .map_err(|_| "Карточка недоступна".to_owned())
+                .and_then(|r| r);
+            let _ = entity.update(cx, |a, cx| {
+                let cat = &mut a.catalog;
+                if cat.detail_revision != revision {
+                    return;
+                }
+                match result {
+                    Ok(data) => cat.detail = data,
+                    Err(e) => cat.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn select_episode(&mut self, episode: Episode, cx: &mut Context<AnimeView>) {
+        self.detail_revision += 1;
+        let revision = self.detail_revision;
+        self.resolving = true;
+        self.streams.clear();
+        self.selected_episode = Some(episode.clone());
+        self.error = None;
+        let root = self.root.clone();
+        let server = self.server.clone();
+        let task = runtime().spawn(async move { resolve(root, server, episode).await });
+        cx.spawn(async move |entity, cx| {
+            let result = task
+                .await
+                .map_err(|_| "Поток недоступен".to_owned())
+                .and_then(|r| r);
+            let _ = entity.update(cx, |a, cx| {
+                let cat = &mut a.catalog;
+                if cat.detail_revision != revision {
+                    return;
+                }
+                cat.resolving = false;
+                match result {
+                    Ok(streams) => cat.streams = streams,
+                    Err(_) => {
+                        cat.error = Some("Прямой поток недоступен, выберите другой источник".into())
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn search(&self, cx: &Context<AnimeView>) -> AnyElement {
+        div()
+            .id("catalog-search")
+            .track_focus(&self.focus)
+            .bg(rgb(PANEL))
+            .rounded_md()
+            .px_3()
+            .py_2()
+            .child(if self.query.is_empty() {
+                "Поиск по названию… (Enter)".into()
+            } else {
+                self.query.clone()
+            })
+            .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.catalog.focus.focus(w, cx)))
+            .on_key_down(cx.listener(|a, event: &KeyDownEvent, _, cx| {
+                let cat = &mut a.catalog;
+                let key = &event.keystroke;
+                if key.key == "enter" {
+                    cat.offset = 0;
+                    cat.fetch(cx);
+                } else if key.key == "backspace" {
+                    cat.query.pop();
+                } else if let Some(ch) = key.key_char.as_ref() {
+                    if !ch.chars().any(char::is_control) && cat.query.len() < 256 {
+                        cat.query.push_str(ch);
+                    }
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+    fn art(&self, url: &str, w: f32, h: f32) -> Div {
+        let mut panel = div()
+            .w(px(w))
+            .h(px(h))
+            .rounded_md()
+            .overflow_hidden()
+            .bg(rgb(0x202026));
+        if let Some(image) = self.images.get(url) {
+            panel = panel.child(img(image.clone()).size_full());
+        }
+        panel
+    }
+    fn card(&self, t: &Value, key: usize, cx: &Context<AnimeView>) -> Div {
+        let book = t.clone();
+        let open = t.clone();
+        let id = s(&t["id"]);
+        if self.list_mode {
+            let genres = list(&t["genres"])
+                .iter()
+                .filter_map(|g| g.as_str().or_else(|| g["name"].as_str()))
+                .take(4)
+                .collect::<Vec<_>>()
+                .join(" · ");
+            return div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_3()
+                .p_3()
+                .rounded_lg()
+                .bg(rgb(0x19191d))
+                .child(
+                    div()
+                        .id(("card", key))
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .gap_4()
+                        .cursor_pointer()
+                        .child(self.art(s(&t["poster_url"]), 68., 96.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(header(name(t)))
+                                .child(note(format!(
+                                    "{} · {} сер.",
+                                    n(&t["year"]),
+                                    n(&t["episodes_count"])
+                                )))
+                                .child(note(genres)),
+                        )
+                        .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                            a.catalog.open(open.clone(), cx)
+                        })),
+                )
+                .child(action(
+                    format!("bookmark-{key}"),
+                    if self.record(id)["favorite"] == true {
+                        "★ В избранном"
+                    } else {
+                        "＋ Избранное"
+                    },
+                    self.record(id)["favorite"] == true,
+                    cx,
+                    move |a, _, cx| a.catalog.bookmark(&book, cx),
+                ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .w(px(174.))
+            .gap_2()
+            .p_2()
+            .rounded_lg()
+            .bg(rgb(0x19191d))
+            .child(
+                div()
+                    .id(("card", key))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .cursor_pointer()
+                    .child(self.art(s(&t["poster_url"]), 164., 230.))
+                    .child(name(t))
+                    .child(note(format!(
+                        "{} · {} сер.",
+                        n(&t["year"]),
+                        n(&t["episodes_count"])
+                    )))
+                    .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                        a.catalog.open(open.clone(), cx)
+                    })),
+            )
+            .child(action(
+                format!("bookmark-{key}"),
+                if self.record(id)["favorite"] == true {
+                    "★ В избранном"
+                } else {
+                    "＋ Избранное"
+                },
+                self.record(id)["favorite"] == true,
+                cx,
+                move |a, _, cx| a.catalog.bookmark(&book, cx),
+            ))
+    }
+    fn grid(&self, items: &[Value], cx: &Context<AnimeView>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_3()
+            .children(items.iter().enumerate().map(|(i, t)| self.card(t, i, cx)))
+    }
+    fn catalog_view(&self, cx: &Context<AnimeView>) -> Div {
+        let featured = list(&self.page_data["featured"]);
+        let mut body = div().flex().flex_col().gap_4();
+        if self.query.trim().is_empty() {
+            if let Some(t) = featured.get(self.feature) {
+                let title = t.clone();
+                body = body.child(
+                    div()
+                        .flex()
+                        .gap_4()
+                        .items_center()
+                        .p_4()
+                        .rounded_lg()
+                        .bg(rgb(0x19191d))
+                        .child(self.art(s(&t["backdrop"]), 450., 230.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .gap_3()
+                                .child(note("Недавно обновлено"))
+                                .child(header(name(t)))
+                                .child(action(
+                                    "featured-open",
+                                    "Подробнее",
+                                    true,
+                                    cx,
+                                    move |a, _, cx| a.catalog.open(title.clone(), cx),
+                                ))
+                                .child(action(
+                                    "featured-next",
+                                    "Следующий",
+                                    false,
+                                    cx,
+                                    |a, _, cx| {
+                                        let count = list(&a.catalog.page_data["featured"]).len();
+                                        if count > 0 {
+                                            a.catalog.feature = (a.catalog.feature + 1) % count;
+                                            a.catalog.fetch_art(cx);
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                        ),
+                );
+            }
+        }
+        body = body
+            .child(header(format!("Каталог · {}", n(&self.page_data["total"]))))
+            .child(self.search(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(action(
+                        "filters",
+                        "Фильтры",
+                        self.show_filters,
+                        cx,
+                        |a, _, cx| {
+                            a.catalog.show_filters = !a.catalog.show_filters;
+                            a.catalog.persist_preferences();
+                            cx.notify();
+                        },
+                    ))
+                    .child(action(
+                        "layout",
+                        if self.list_mode {
+                            "Список"
+                        } else {
+                            "Сетка"
+                        },
+                        self.list_mode,
+                        cx,
+                        |a, _, cx| {
+                            a.catalog.list_mode = !a.catalog.list_mode;
+                            a.catalog.persist_preferences();
+                            cx.notify();
+                        },
+                    ))
+                    .child(action(
+                        "refresh",
+                        "Обновить",
+                        false,
+                        cx,
+                        |a, _, cx| a.catalog.refresh("refresh", cx),
+                    )),
+            );
+        for (facet, labels, selected) in [
+            ("status", vec!["Все", "Выходят", "Завершены"], self.status),
+            (
+                "source",
+                vec!["Все источники", "AniLibria", "Kodik", "Оба"],
+                self.source,
+            ),
+            (
+                "era",
+                vec!["Любой год", "С 2020", "2010–2019", "До 2010"],
+                self.era,
+            ),
+            (
+                "length",
+                vec!["Любая длина", "Фильмы", "2–13", "14–26", "27+"],
+                self.length,
+            ),
+            (
+                "rating",
+                vec!["Рейтинг", "★ 6+", "★ 7+", "★ 8+", "★ 9+"],
+                self.rating,
+            ),
+            (
+                "sort",
+                vec![
+                    "По обновлению",
+                    "Новые",
+                    "Старые",
+                    "По названию",
+                    "По числу серий",
+                    "Рекомендации",
+                    "Рейтинг ↓",
+                    "Рейтинг ↑",
+                ],
+                self.sort,
+            ),
+        ] {
+            if facet != "status" && !self.show_filters {
+                continue;
+            }
+            body = body.child(div().flex().flex_wrap().gap_2().children(
+                labels.into_iter().enumerate().map(|(i, label)| {
+                    action(
+                        format!("{facet}-{i}"),
+                        label,
+                        i == selected,
+                        cx,
+                        move |a, _, cx| {
+                            let c = &mut a.catalog;
+                            match facet {
+                                "status" => c.status = i,
+                                "source" => c.source = i,
+                                "era" => c.era = i,
+                                "length" => c.length = i,
+                                "rating" => c.rating = i,
+                                _ => c.sort = i,
+                            }
+                            c.offset = 0;
+                            c.fetch(cx);
+                        },
+                    )
+                }),
+            ));
+        }
+        if self.show_filters {
+            body = body.child(
+                div().flex().flex_wrap().gap_2().children(
+                    list(&self.page_data["genres"])
+                        .iter()
+                        .take(20)
+                        .filter_map(|g| g[0].as_str())
+                        .map(|g| {
+                            let genre = g.to_owned();
+                            let active = self.genres.contains(&genre);
+                            action(
+                                format!("genre-{genre}"),
+                                genre.clone(),
+                                active,
+                                cx,
+                                move |a, _, cx| {
+                                    let c = &mut a.catalog;
+                                    if c.genres.contains(&genre) {
+                                        c.genres.retain(|v| v != &genre)
+                                    } else {
+                                        c.genres.push(genre.clone())
+                                    }
+                                    c.offset = 0;
+                                    c.fetch(cx);
+                                },
+                            )
+                        }),
+                ),
+            );
+        }
+        if self.loading || self.syncing {
+            body = body.child(note("Загрузка каталога…"));
+        }
+        let items = list(&self.page_data["titles"]);
+        body = body.child(self.grid(items, cx));
+        let total = self.page_data["total"].as_u64().unwrap_or(0) as usize;
+        if total > 0 {
+            let mut paging = div().flex().items_center().gap_2();
+            if self.offset > 0 {
+                paging = paging.child(action("page-prev", "←", false, cx, |a, _, cx| {
+                    a.catalog.offset = a.catalog.offset.saturating_sub(SIZE);
+                    a.catalog.fetch(cx);
+                }));
+            }
+            paging = paging.child(note(format!(
+                "{}–{} из {}",
+                self.offset + 1,
+                (self.offset + SIZE).min(total),
+                total
+            )));
+            if self.offset + SIZE < total {
+                paging = paging.child(action("page-next", "→", false, cx, |a, _, cx| {
+                    a.catalog.offset += SIZE;
+                    a.catalog.fetch(cx);
+                }));
+            }
+            body = body.child(paging);
+        }
+        body
+    }
+    fn detail_view(&self, t: &Value, cx: &Context<AnimeView>) -> Div {
+        let title = t.clone();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(action(
+                "detail-back",
+                "← Назад",
+                false,
+                cx,
+                |a, _, cx| {
+                    a.catalog.reset_detail();
+                    a.catalog.fetch_art(cx);
+                    cx.notify();
+                },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .child(self.art(s(&t["poster_url"]), 174., 244.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .flex_1()
+                            .child(header(name(t)))
+                            .child(note(format!(
+                                "{} · {} сер.",
+                                n(&t["year"]),
+                                n(&t["episodes_count"])
+                            )))
+                            .child(s(&self.detail["synopsis"]).to_owned())
+                            .child(action(
+                                "detail-bookmark",
+                                "Избранное",
+                                self.record(s(&t["id"]))["favorite"] == true,
+                                cx,
+                                move |a, _, cx| a.catalog.bookmark(&title, cx),
+                            )),
+                    ),
+            );
+        let status = s(&self.record(s(&t["id"]))["status"]);
+        body = body.child(
+            div().flex().flex_wrap().gap_2().children(WATCH_STATUSES.iter().enumerate().map(|(i,(key,label))| {
+                let key = *key;
+                let title = t.clone();
+                action(format!("watch-status-{i}"),*label,status == key,cx,move |a,_,cx| {
+                    let id = s(&title["id"]).to_owned();
+                    if !id.is_empty() {
+                        a.catalog.profile(Action::Change { id, patch: json!({"status": (!key.is_empty()).then_some(key), "summary": compact(&title)}) },cx);
+                    }
+                })
+            }))
+        );
+        if self.detail.is_null() {
+            body = body.child(note("Загрузка карточки…"));
+        }
+        let eps = episodes(&self.detail);
+        if !self.detail.is_null() && eps.is_empty() {
+            body = body.child(note("Прямые источники не найдены."));
+        }
+        body =
+            body.child(header("Серии и озвучки"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(eps.iter().enumerate().map(|(i, e)| {
+                            let episode = e.clone();
+                            action(
+                                format!("episode-{i}"),
+                                e.title.clone(),
+                                false,
+                                cx,
+                                move |a, _, cx| a.catalog.select_episode(episode.clone(), cx),
+                            )
+                        })),
+                );
+        if self.resolving {
+            body = body.child(note("Получаем варианты качества…"));
+        }
+        if !self.streams.is_empty() {
+            body = body.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .children(self.streams.iter().enumerate().map(|(i, (quality, url))| {
+                        let url = url.clone();
+                        let episode = self.selected_episode.clone();
+                        let title = t.clone();
+                        action(
+                            format!("quality-{i}"),
+                            quality.clone(),
+                            true,
+                            cx,
+                            move |a, w, cx| {
+                                let resume = episode
+                                    .as_ref()
+                                    .map(|e| a.catalog.resume_at(&title, e))
+                                    .unwrap_or(0.);
+                                a.open_url_at(url.clone(), resume, w, cx);
+                                if let Some(episode) = episode.clone() {
+                                    a.catalog.playing = Some((title.clone(), episode));
+                                }
+                            },
+                        )
+                    })),
+            );
+        }
+        body
+    }
+    fn library_match(&self, record: &Value, favorites: bool) -> bool {
+        if !favorites {
+            return !record["progress"].is_null();
+        }
+        if self.library_filter == 0 {
+            return record["favorite"] == true;
+        }
+        WATCH_STATUSES
+            .get(self.library_filter)
+            .is_some_and(|(key, _)| record["status"] == *key)
+    }
+    fn personal(&self, favorites: bool, cx: &Context<AnimeView>) -> Div {
+        let records = list(&self.profile_data["records"]);
+        let total = records
+            .iter()
+            .filter(|r| self.library_match(r, favorites))
+            .count();
+        let items: Vec<_> = records
+            .iter()
+            .filter(|r| self.library_match(r, favorites))
+            .skip(self.library_offset)
+            .take(SIZE)
+            .map(|r| {
+                let id = s(&r["title_id"]);
+                let mut t = self
+                    .saved
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| r["summary"].clone());
+                if t["id"].is_null() {
+                    t["id"] = Value::String(id.to_owned());
+                }
+                t
+            })
+            .collect();
+        let mut body = div().flex().flex_col().gap_4().child(header(if favorites {
+            "Избранное и списки"
+        } else {
+            "История"
+        }));
+        if favorites {
+            body = body.child(div().flex().flex_wrap().gap_2().children(
+                WATCH_STATUSES.iter().enumerate().map(|(i, (_, label))| {
+                    action(
+                        format!("library-filter-{i}"),
+                        if i == 0 { "Избранное" } else { *label },
+                        self.library_filter == i,
+                        cx,
+                        move |a, _, cx| {
+                            a.catalog.library_filter = i;
+                            a.catalog.library_offset = 0;
+                            a.catalog.fetch_art(cx);
+                            cx.notify();
+                        },
+                    )
+                }),
+            ));
+        }
+        body = body.child(if items.is_empty() {
+            note("Пока ничего нет")
+        } else {
+            self.grid(&items, cx)
+        });
+        if total > SIZE || self.library_offset > 0 {
+            let mut paging = div().flex().items_center().gap_2().child(note(format!(
+                "{} / {}",
+                self.library_offset / SIZE + 1,
+                total.div_ceil(SIZE).max(1)
+            )));
+            if self.library_offset > 0 {
+                paging = paging.child(action("library-prev", "←", false, cx, |a, _, cx| {
+                    a.catalog.library_offset = a.catalog.library_offset.saturating_sub(SIZE);
+                    a.catalog.fetch_art(cx);
+                    cx.notify();
+                }));
+            }
+            if self.library_offset + SIZE < total {
+                paging = paging.child(action("library-next", "→", false, cx, |a, _, cx| {
+                    a.catalog.library_offset += SIZE;
+                    a.catalog.fetch_art(cx);
+                    cx.notify();
+                }));
+            }
+            body = body.child(paging);
+        }
+        body
+    }
+    fn persist_preferences(&mut self) {
+        let value = json!({"cache_limit_bytes":self.cache_limit,"list_mode":self.list_mode,"show_filters":self.show_filters});
+        if let Err(message) = write_prefs(&self.root, &value) {
+            self.settings_notice = Some(message);
+        }
+    }
+    fn set_cache_limit(&mut self, limit: u64, cx: &mut Context<AnimeView>) {
+        if self.cache_busy || limit == self.cache_limit || !CACHE_LIMITS.contains(&limit) {
+            return;
+        }
+        self.cache_limit = limit;
+        self.confirm_cache_clear = false;
+        self.cache = Arc::new(ImageCache::new(
+            self.root.join("gpui-artwork"),
+            limit,
+            reqwest::Client::new(),
+        ));
+        self.settings_notice = None;
+        self.persist_preferences();
+        self.update_cache_settings(Some(false), cx);
+    }
+    fn update_cache_settings(&mut self, op: Option<bool>, cx: &mut Context<AnimeView>) {
+        if self.cache_busy {
+            return;
+        }
+        self.cache_busy = true;
+        let cache = self.cache.clone();
+        let task = runtime().spawn_blocking(move || {
+            let operation = match op {
+                Some(true) => cache.clear(),
+                Some(false) => {
+                    cache.enforce_limit();
+                    Ok(())
+                }
+                None => Ok(()),
+            };
+            (operation, cache.stats())
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |a, cx| {
+                let cat = &mut a.catalog;
+                cat.cache_busy = false;
+                match result {
+                    Ok((result, stats)) => {
+                        if result.is_err() {
+                            cat.settings_notice = Some("Не удалось очистить кэш".into());
+                        } else if op == Some(true) {
+                            cat.settings_notice = Some(
+                                if stats.file_count == 0 {
+                                    "Кэш изображений очищен"
+                                } else {
+                                    "Часть файлов занята, повторите очистку позднее"
+                                }
+                                .into(),
+                            );
+                        }
+                        cat.cache_stats = Some(stats);
+                    }
+                    Err(_) => {
+                        cat.settings_notice = Some("Не удалось прочитать состояние кэша".into())
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn settings(&self, cx: &Context<AnimeView>) -> Div {
+        let stats = self.cache_stats.as_ref();
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .max_w(px(768.))
+            .child(header("Настройки"))
+            .child(note(format!("Сервер: {}", self.server)))
+            .child(note(format!(
+                "Каталог: версия {} · {:.1} МиБ",
+                self.catalog_status
+                    .revision
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "—".into()),
+                self.catalog_status.size_bytes as f64 / 1048576.
+            )))
+            .child(action(
+                "settings-refresh",
+                "Обновить каталог",
+                false,
+                cx,
+                |a, _, cx| a.catalog.refresh("refresh", cx),
+            ))
+            .child(action(
+                "settings-restore",
+                "Восстановить каталог",
+                false,
+                cx,
+                |a, _, cx| a.catalog.refresh("restore", cx),
+            ))
+            .child(header("Кэш изображений"))
+            .child(note(if let Some(stats)=stats {
+                format!("{:.1} МиБ · файлов {} · лимит {} МиБ", stats.size_bytes as f64 / MIB as f64, stats.file_count,self.cache_limit / MIB)
+            } else { "Размер кэша пока не измерен".into() }))
+            .child(note("Лимит относится только к сохранённым на диске постерам и превью. Уменьшение лимита удаляет старые изображения. После очистки они загрузятся заново. Каталог, аккаунт и история не удаляются."))
+            .child(div().flex().gap_2().children(CACHE_LIMITS.into_iter().map(|limit| {
+                action(format!("cache-limit-{limit}"),format!("{} МиБ",limit / MIB),self.cache_limit == limit,cx,move |a,_,cx| a.catalog.set_cache_limit(limit,cx))
+            })))
+            .child(if self.confirm_cache_clear {
+                div().flex().flex_col().gap_2()
+                    .child(note("Удалить сохранённые изображения из кэша?"))
+                    .child(div().flex().gap_2()
+                        .child(action("cache-confirm","Да, очистить",false,cx,|a,_,cx| { a.catalog.confirm_cache_clear=false; a.catalog.settings_notice=None; a.catalog.update_cache_settings(Some(true),cx); }))
+                        .child(action("cache-cancel","Отмена",false,cx,|a,_,cx| { a.catalog.confirm_cache_clear=false; cx.notify(); })))
+            } else if self.cache_busy {
+                note("Обновление данных кэша…")
+            } else {
+                div().flex().gap_2()
+                    .child(action("cache-size","Обновить размер",false,cx,|a,_,cx| a.catalog.update_cache_settings(None,cx)))
+                    .child(action("cache-clear","Очистить изображения",false,cx,|a,_,cx| { a.catalog.confirm_cache_clear=true; cx.notify(); }))
+            })
+            .children(self.settings_notice.as_ref().map(|s| note(s.clone())))
+            .child(note("Отдельный профиль GPUI. Раскладка каталога и лимит изображений сохраняются локально."))
+    }
+    fn resume_at(&self, title: &Value, episode: &Episode) -> f64 {
+        let record = self.record(s(&title["id"]));
+        let key = format!("episode:{}:{}", episode.season, episode.label);
+        let mut p = &record[&key];
+        if p.is_null() {
+            p = &record["progress"];
+        }
+        let voice = if episode.provider == "kodik" {
+            episode.release.as_str()
+        } else {
+            "anilibria"
+        };
+        if p["watched"] == true
+            || n(&p["episode"]) != episode.label
+            || n(&p["season"]) != episode.season
+            || p["provider"] != episode.provider
+            || p["voice"] != voice
+            || n(&p["release_id"]) != episode.release
+            || n(&p["episode_id"]) != episode.id
+        {
+            return 0.;
+        }
+        p["position_sec"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 0.)
+            .unwrap_or(0.)
+    }
+    pub fn player_title(&self) -> Option<String> {
+        self.playing.as_ref().map(|(title, episode)| {
+            format!(
+                "{} · Сезон {} · Серия {}",
+                name(title),
+                episode.season,
+                episode.label
+            )
+        })
+    }
+    pub fn clear_playing(&mut self) {
+        self.playing = None;
+    }
+    pub fn checkpoint_progress(
+        &mut self,
+        position: f64,
+        duration: f64,
+        cx: &mut Context<AnimeView>,
+    ) {
+        // Do not grow the account queue while a network sync is in flight.
+        if self.account_busy {
+            return;
+        }
+        if let Some((t, e)) = self.playing.clone() {
+            self.write_progress(t, e, position, duration, cx);
+        }
+    }
+    pub fn save_progress(&mut self, position: f64, duration: f64, cx: &mut Context<AnimeView>) {
+        if let Some((title, episode)) = self.playing.take() {
+            self.write_progress(title, episode, position, duration, cx);
+        }
+    }
+    fn write_progress(
+        &mut self,
+        title: Value,
+        episode: Episode,
+        position: f64,
+        duration: f64,
+        cx: &mut Context<AnimeView>,
+    ) {
+        if !duration.is_finite() || duration <= 0. || !position.is_finite() || position <= 0. {
+            return;
+        }
+        let id = s(&title["id"]).to_owned();
+        if id.is_empty() {
+            return;
+        }
+        let watched = position >= duration * 0.9;
+        let voice = if episode.provider == "kodik" {
+            episode.release.clone()
+        } else {
+            "anilibria".into()
+        };
+        let progress = json!({"provider":episode.provider,"voice":voice,"release_id":episode.release,"episode_id":episode.id,"season":episode.season,"episode":episode.label,"position_sec":position.clamp(0.,duration),"duration_sec":duration,"watched":watched,
+          "updated_at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()});
+        let mut patch = json!({"summary":compact(&title),"progress":progress,"watched":watched});
+        if episode.season.parse::<u32>().is_ok() && episode.label.parse::<u32>().is_ok() {
+            patch[format!("episode:{}:{}", episode.season, episode.label)] = progress;
+        }
+        self.profile(Action::Change { id, patch }, cx);
+    }
+    fn auth(&mut self, cx: &mut Context<AnimeView>) {
+        if self.account_busy || self.username.trim().is_empty() || self.password.is_empty() {
+            return;
+        }
+        let username = self.username.trim().to_owned();
+        let password = std::mem::take(&mut self.password);
+        self.error = None;
+        self.profile(
+            Action::Auth {
+                mode: if self.register {
+                    "register".into()
+                } else {
+                    "login".into()
+                },
+                username,
+                password,
+            },
+            cx,
+        );
+    }
+    fn account_input(&self, password: bool, cx: &Context<AnimeView>) -> AnyElement {
+        let current = if password {
+            &self.password
+        } else {
+            &self.username
+        };
+        let focus = if password {
+            &self.password_focus
+        } else {
+            &self.username_focus
+        };
+        let text = if current.is_empty() {
+            if password {
+                "Пароль"
+            } else {
+                "Имя пользователя"
+            }
+            .to_owned()
+        } else if password {
+            "●".repeat(current.chars().count())
+        } else {
+            current.clone()
+        };
+        div()
+            .id(if password {
+                "account-password"
+            } else {
+                "account-username"
+            })
+            .track_focus(focus)
+            .w_full()
+            .rounded_md()
+            .bg(rgb(PANEL))
+            .px_3()
+            .py_2()
+            .child(text)
+            .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                if password {
+                    a.catalog.password_focus.focus(w, cx)
+                } else {
+                    a.catalog.username_focus.focus(w, cx)
+                }
+            }))
+            .on_key_down(cx.listener(move |a, event: &KeyDownEvent, _, cx| {
+                let cat = &mut a.catalog;
+                let k = &event.keystroke;
+                if k.key == "enter" {
+                    cat.auth(cx);
+                    return;
+                }
+                let value = if password {
+                    &mut cat.password
+                } else {
+                    &mut cat.username
+                };
+                if k.key == "backspace" {
+                    value.pop();
+                } else if let Some(text) = k.key_char.as_ref() {
+                    if !text.chars().any(char::is_control) && value.len() + text.len() <= 256 {
+                        value.push_str(text)
+                    }
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+    fn account(&self, cx: &Context<AnimeView>) -> Div {
+        let user = self.profile_data["user"]["username"]
+            .as_str()
+            .unwrap_or("Гость");
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .max_w(px(768.))
+            .child(header("Профиль"))
+            .child(header(user.to_owned()))
+            .child(note("Избранное и история хранятся локально."))
+            .child(action(
+                "profile-update",
+                "Обновить профиль",
+                false,
+                cx,
+                |a, _, cx| a.catalog.profile(Action::View, cx),
+            ));
+        if self.profile_data["user"].is_null() {
+            body=body.child(note(format!("Логин и пароль отправляются выбранному серверу {}. Сеанс хранится в системной связке ключей.",self.server)))
+                .child(self.account_input(false,cx)).child(self.account_input(true,cx))
+                .child(action("profile-auth",if self.register{"Зарегистрироваться"}else{"Войти"},true,cx,|a,_,cx|a.catalog.auth(cx)))
+                .child(action("auth-mode",if self.register{"Уже есть аккаунт"}else{"Создать аккаунт"},false,cx,|a,_,cx|{a.catalog.register=!a.catalog.register; a.catalog.password.clear();cx.notify();}));
+        } else {
+            body = body
+                .child(action(
+                    "profile-sync",
+                    "Синхронизировать",
+                    false,
+                    cx,
+                    |a, _, cx| a.catalog.profile(Action::Sync, cx),
+                ))
+                .child(action(
+                    "profile-logout",
+                    "Выйти",
+                    false,
+                    cx,
+                    |a, _, cx| {
+                        a.catalog.password.clear();
+                        a.catalog.profile(Action::Logout, cx)
+                    },
+                ));
+            if self.profile_data["merge_available"] == true {
+                body = body
+                    .child(note("Объединить гостевую библиотеку с аккаунтом?"))
+                    .child(action(
+                        "merge-yes",
+                        "Объединить",
+                        true,
+                        cx,
+                        |a, _, cx| a.catalog.profile(Action::Merge { accept: true }, cx),
+                    ))
+                    .child(action(
+                        "merge-no",
+                        "Не объединять",
+                        false,
+                        cx,
+                        |a, _, cx| a.catalog.profile(Action::Merge { accept: false }, cx),
+                    ));
+            }
+            for (i, c) in list(&self.profile_data["conflicts"]).iter().enumerate() {
+                let id = s(&c["title_id"]).to_owned();
+                let field = s(&c["field"]).to_owned();
+                let id2 = id.clone();
+                let field2 = field.clone();
+                body = body
+                    .child(note(format!(
+                        "Конфликт {}: на устройстве {}, на сервере {}",
+                        field, c["local"], c["remote"]
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(action(
+                                format!("conflict-{i}-local"),
+                                "Сохранить локальное",
+                                true,
+                                cx,
+                                move |a, _, cx| {
+                                    a.catalog.profile(
+                                        Action::Resolve {
+                                            id: id.clone(),
+                                            field: field.clone(),
+                                            use_local: true,
+                                        },
+                                        cx,
+                                    )
+                                },
+                            ))
+                            .child(action(
+                                format!("conflict-{i}-remote"),
+                                "Версия сервера",
+                                false,
+                                cx,
+                                move |a, _, cx| {
+                                    a.catalog.profile(
+                                        Action::Resolve {
+                                            id: id2.clone(),
+                                            field: field2.clone(),
+                                            use_local: false,
+                                        },
+                                        cx,
+                                    )
+                                },
+                            )),
+                    );
+            }
+        }
+        body
+    }
+    pub fn render(&self, page: Page, cx: &mut Context<AnimeView>) -> Div {
+        let content = match page {
+            Page::Catalog => {
+                if let Some(t) = self.selected.as_ref() {
+                    self.detail_view(t, cx)
+                } else {
+                    self.catalog_view(cx)
+                }
+            }
+            Page::Favorites => {
+                if let Some(t) = self.selected.as_ref() {
+                    self.detail_view(t, cx)
+                } else {
+                    self.personal(true, cx)
+                }
+            }
+            Page::History => {
+                if let Some(t) = self.selected.as_ref() {
+                    self.detail_view(t, cx)
+                } else {
+                    self.personal(false, cx)
+                }
+            }
+            Page::Account => self.account(cx),
+            Page::Settings => self.settings(cx),
+            _ => div(),
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(BG))
+            .gap_4()
+            .px_6()
+            .py_4();
+        if let Some(err) = self.error.as_ref() {
+            body = body.child(note(err.clone()));
+        }
+        body.child(
+            div()
+                .id("catalog-scroll")
+                .flex()
+                .flex_col()
+                .size_full()
+                .overflow_y_scroll()
+                .child(content),
+        )
+    }
+}

@@ -37,3 +37,15 @@ Synthetic 1920×1080 30 fps H.264/AAC, first 600 frames (20 seconds of media), s
 | Private commit after drop MiB | 32.43 | 81.83 |
 
 Resource retention after drop is not proof of a leak. This measured path uses more CPU and RAM, so software is the default for now. `MOVEX_HWDEC=d3d11va` selects strict hardware mode; `MOVEX_HWDEC=auto` opts in to hardware with software fallback during initialization/format negotiation; `MOVEX_HWDEC=software` explicitly selects CPU. A transfer/device failure during playback is reported. Until a GPU-resident path is implemented, do not claim hardware decode makes the app more efficient. Ten engine unit tests passed after changing the default; 18 desktop-core tests and 31 legacy Tauri tests passed (live provider/account tests excluded).
+
+## GPUI playback smoke — Windows, 2027-01-02
+
+Release build, isolated profile (catalog network startup suppressed for the explicit local test source); synthetic 1080p30 H.264/AAC, default CPU decode, GPU-backed GPUI display. Audio output was muted by the smoke option. Render-tree instrumentation, not a physical screen capture or audibility test. First image at 241 ms; 898 frame tree updates in 30.018 s (PTS 29.900 s). Pause acknowledged without additional frame updates for 60.010 s. Stop acknowledged in 4 ms and stopped state held for 60.002 s. Excluded first 2 s and last 1 s of each phase for process averages.
+
+| Phase | Samples | Mean CPU (% of one logical core) | Mean working set (MiB) | Mean private commit (MiB) |
+|---|---:|---:|---:|---:|
+| Playing | 27 | 25.71 | 168.00 | 222.32 |
+| Paused | 57 | 0.77 | 171.35 | 225.16 |
+| Stopped | 57 | 0.52 | 96.18 | 149.29 |
+
+Raw local files are in `target/qa-metrics/gpui-smoke-20270102T075358455Z/` (events.csv, samples.csv, samples.gpu.csv). Whole-device GPU utilization also included other running apps, so do not assign it to AnimeView. The memory delta after Stop is encouraging but does not prove a leak-free long session. This is the initial GPUI native baseline, measured before later overlay, settings and visibility changes; no matched full Tauri measurement yet. Live catalog, profile, provider streams, audible sound, visual quality and full feature parity still require acceptance.
