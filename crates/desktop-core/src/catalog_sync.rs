@@ -76,6 +76,8 @@ pub struct Status {
     pub checked_at: Option<i64>,
     pub applied_at: Option<i64>,
     pub size_bytes: u64,
+    #[serde(skip)]
+    pub preview_total: Option<u64>,
     pub phase: &'static str,
     pub progress: Option<u8>,
     pub error: Option<String>,
@@ -86,6 +88,7 @@ struct Session {
     dir: PathBuf,
     client: Client,
     status: Mutex<Status>,
+    preview: Mutex<Option<catalog_store::Preview>>,
     sync: AsyncMutex<()>,
     origin_lock: AsyncMutex<()>,
 }
@@ -105,6 +108,7 @@ impl Session {
             server,
             client,
             status: Mutex::default(),
+            preview: Mutex::default(),
             sync: AsyncMutex::new(()),
             origin_lock: AsyncMutex::new(()),
         };
@@ -239,6 +243,7 @@ impl Session {
         mut response: Response,
         size: u64,
         digest: &str,
+        preview: Option<&Manifest>,
     ) -> Result<tempfile::NamedTempFile> {
         if response.status() != StatusCode::OK
             || size == 0
@@ -254,6 +259,7 @@ impl Session {
         ));
         let mut hash = Sha256::new();
         let mut written = 0u64;
+        let mut threshold = 128u64 << 10;
         self.progress("downloading", Some(0));
         while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
             written += chunk.len() as u64;
@@ -262,6 +268,24 @@ impl Session {
             }
             hash.update(&chunk);
             file.write_all(&chunk).await.map_err(|_| "storage")?;
+            // The server emits newest titles first. Retry with a larger prefix for long releases.
+            if let Some(target) = preview
+                .filter(|_| threshold <= 8 << 20 && (written >= threshold || written == size))
+            {
+                threshold *= 4;
+                file.flush().await.map_err(|_| "storage")?;
+                if let Ok(input) = temp.reopen() {
+                    let manifest = target.clone();
+                    if let Ok(Some(page)) =
+                        spawn_blocking(move || catalog_store::Preview::load(input, &manifest)).await
+                    {
+                        let total = page.total;
+                        *self.preview.lock().unwrap() = Some(page);
+                        self.status.lock().unwrap().preview_total = Some(total);
+                        threshold = u64::MAX;
+                    }
+                }
+            }
             self.progress("downloading", Some((written * 100 / size) as u8));
         }
         file.flush().await.map_err(|_| "storage")?;
@@ -339,7 +363,14 @@ impl Session {
                 } else {
                     (manifest.snapshot_bytes, manifest.snapshot_sha256.clone())
                 };
-                let file = self.download(package, size, &digest).await?;
+                let file = self
+                    .download(
+                        package,
+                        size,
+                        &digest,
+                        local.revision.is_none().then_some(&manifest),
+                    )
+                    .await?;
                 self.progress("importing", Some(0));
                 let session = self.clone();
                 let target = manifest.clone();
@@ -384,6 +415,8 @@ impl Session {
             self.transfer(&mut checks, mode == "restore"),
             self.refresh_origin()
         );
+        self.preview.lock().unwrap().take();
+        self.status.lock().unwrap().preview_total = None;
         if let Err(e) = result {
             checks.error = Some(match e.as_str() {
                 "network" | "not_ready" | "storage" | "upgrade" => e,
@@ -458,16 +491,26 @@ pub async fn catalog_origin(
 
 pub async fn catalog_page(root_dir: PathBuf, server_url: String, request: Value) -> Result<Value> {
     let s = session(root_dir, server_url).await?;
-    spawn_blocking(move || catalog_store::page(&s.dir, &s.server, request))
-        .await
-        .map_err(|_| "storage")?
+    spawn_blocking(move || {
+        if let Some(page) = s.preview.lock().unwrap().as_ref() {
+            return page.page(&s.server, request);
+        }
+        catalog_store::page(&s.dir, &s.server, request)
+    })
+    .await
+    .map_err(|_| "storage")?
 }
 
 pub async fn catalog_title(root_dir: PathBuf, server_url: String, id: String) -> Result<Value> {
     let s = session(root_dir, server_url).await?;
-    spawn_blocking(move || catalog_store::title(&s.dir, &id))
-        .await
-        .map_err(|_| "storage")?
+    spawn_blocking(move || {
+        if let Some(page) = s.preview.lock().unwrap().as_ref() {
+            return page.title(&id);
+        }
+        catalog_store::title(&s.dir, &id)
+    })
+    .await
+    .map_err(|_| "storage")?
 }
 
 pub async fn catalog_resolve(

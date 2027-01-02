@@ -12,6 +12,39 @@ use tempfile::NamedTempFile;
 const MAX_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 const MAX_LINE: u64 = 64 * 1024 * 1024;
 
+// Decode only a bounded prefix. Never persist or publish this as a verified revision.
+pub(super) fn preview(input: File, manifest: &Manifest) -> Result<super::Preview> {
+    let mut decoder = zstd::Decoder::new(input.take(8 << 20))?;
+    decoder.window_log_max(25)?;
+    let mut lines = BufReader::new(decoder.take(16 << 20));
+    let mut buf = Vec::new();
+    let header: Header = line(&mut lines, &mut buf)?;
+    if header.schema_version != SCHEMA_VERSION
+        || header.from.is_some()
+        || header.dataset_id != manifest.dataset_id
+        || header.to != manifest.revision
+        || header.count == 0
+    {
+        return Err(Error::Invalid);
+    }
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(include_str!("schema.sql"))?;
+    db.set_prepared_statement_cache_capacity(32);
+    for _ in 0..header.count.min(24) {
+        let Operation::Upsert { title_id, title } = line(&mut lines, &mut buf)? else {
+            return Err(Error::Invalid);
+        };
+        if title_id.trim().is_empty() {
+            return Err(Error::Invalid);
+        }
+        insert(&db, &title_id, title)?;
+    }
+    Ok(super::Preview {
+        db,
+        total: header.count,
+    })
+}
+
 pub(super) fn apply(
     dir: &Path,
     file: &Path,

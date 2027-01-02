@@ -69,8 +69,44 @@ impl Screens {
         let root = self.root.clone();
         let server = self.server.clone();
         let mode = mode.to_owned();
+        let poll_root = root.clone();
+        let poll_server = server.clone();
         let task = runtime().spawn(async move { service::catalog_sync(root, server, mode).await });
         cx.spawn(async move |entity, cx| {
+            while !task.is_finished() {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                if task.is_finished() {
+                    break;
+                }
+                let status = runtime()
+                    .spawn(service::catalog_status(
+                        poll_root.clone(),
+                        poll_server.clone(),
+                    ))
+                    .await;
+                let Ok(Ok(status)) = status else { continue };
+                if entity
+                    .update(cx, |a, cx| {
+                        let cat = &mut a.screens;
+                        let old = &cat.browse.catalog_status;
+                        let ready = status.preview_total.is_some() && old.preview_total.is_none();
+                        if ready || old.phase != status.phase || old.progress != status.progress {
+                            cat.browse.catalog_status = status;
+                            if ready {
+                                cat.fetch(cx);
+                            }
+                            if matches!(a.page, Page::Catalog | Page::Settings) {
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
             let result = task
                 .await
                 .map_err(|_| "Синхронизация недоступна".to_owned())

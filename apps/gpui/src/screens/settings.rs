@@ -42,7 +42,7 @@ impl Screens {
                         .flex().items_center().px(px(3.)).child(div().size(px(12.)).rounded_full().bg(rgb(0x77777e))))))
             .child(note("Переключатели автоматического пропуска и следующей серии ещё не перенесены в новый GPUI-плеер."));
         let sync_status = if self.browse.syncing {
-            "Обновление каталога…".to_string()
+            self.browse.sync_label()
         } else if self.browse.catalog_status.error.is_some() {
             "Не удалось обновить каталог".to_string()
         } else if let Some(rev) = self.browse.catalog_status.revision {

@@ -344,3 +344,25 @@ fn genres_merge_case_variants_and_count_each_title_once() {
     assert_eq!(selected["total"], 2);
     assert_eq!(selected["genres"], json!([["драма", 2]]));
 }
+
+#[test]
+fn preview_is_bounded_searchable_and_never_committed() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    let ops: Vec<_> = (0..27)
+        .map(|i| upsert(&format!("mx:{i}"), &format!("Title {i}")))
+        .collect();
+    let (path, mut manifest) = package(dir, "example", None, 1, &ops);
+    let load = |m: &Manifest| Preview::load(fs::File::open(&path).unwrap(), m);
+    let preview = load(&manifest).unwrap();
+    assert_eq!(preview.total, 27);
+    assert_eq!(preview.page("", request()).unwrap()["total"], 24);
+    assert_eq!(preview.title("mx:23").unwrap()["title_ru"], "Title 23");
+    assert!(preview.title("mx:24").unwrap().is_null());
+    let mut search = request();
+    search["query"] = json!("Title 17");
+    assert_eq!(preview.page("", search).unwrap()["total"], 1);
+    assert!(state(dir).unwrap().is_none());
+    manifest.revision += 1;
+    assert!(load(&manifest).is_none());
+}

@@ -1,4 +1,48 @@
 use super::*;
+
+impl BrowseState {
+    pub(super) fn waiting(&self) -> bool {
+        self.page_data.titles.is_empty()
+            && (self.loading
+                || (self.syncing
+                    && self.catalog_status.revision.is_none()
+                    && self.catalog_status.preview_total.is_none()))
+    }
+    pub(super) fn sync_label(&self) -> String {
+        let status = &self.catalog_status;
+        match status.phase {
+            "importing" => format!("Сохранение · {}%", status.progress.unwrap_or_default()),
+            "downloading" => format!("Загрузка · {}%", status.progress.unwrap_or_default()),
+            _ => "Проверка каталога…".into(),
+        }
+    }
+    fn indicator(&self) -> Div {
+        let status = &self.catalog_status;
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(px(150.))
+            .child(note(self.sync_label()));
+        if let Some(percent) = status.progress {
+            block = block.child(
+                div()
+                    .w_full()
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(rgb(PANEL))
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .w(gpui::relative(percent as f32 / 100.))
+                            .bg(rgb(BLUE)),
+                    ),
+            );
+        }
+        block
+    }
+}
 impl Screens {
     pub(super) fn catalog_view(&self, viewport: f32, width: f32, cx: &Context<AnimeView>) -> Div {
         let featured = self.browse.page_data.featured.as_slice();
@@ -7,6 +51,8 @@ impl Screens {
         if self.browse.offset == 0 && self.browse.query.trim().is_empty() && active == 0 {
             if let Some(t) = featured.get(self.browse.feature) {
                 body = body.child(self.hero(t, width, viewport, cx));
+            } else if self.browse.waiting() {
+                body = body.child(super::grid::hero_placeholder(viewport));
             }
         }
         let total = self.browse.page_data.facets["total"].as_u64().unwrap_or(0) as usize;
@@ -42,13 +88,23 @@ impl Screens {
                         .text_color(rgb(MUTED))
                         .pt_2()
                         .child(
-                            if self.browse.loading && self.browse.page_data.facets.is_null() {
+                            if let Some(count) =
+                                self.browse.catalog_status.preview_total.filter(|_| {
+                                    self.browse.syncing
+                                        && total > 0
+                                        && active == 0
+                                        && self.browse.query.is_empty()
+                                })
+                            {
+                                format!("{total} из {count}")
+                            } else if self.browse.waiting() {
                                 "…".into()
                             } else {
                                 total.to_string()
                             },
                         ),
                 )
+                .children(self.browse.syncing.then(|| self.browse.indicator()))
                 .child(div().flex_1())
                 .child(
                     div()
@@ -141,7 +197,11 @@ impl Screens {
             quick = quick.child(chip(
                 format!("status-{i}"),
                 label.into(),
-                n(&self.browse.page_data.facets["counts"]["status"][i]),
+                if self.browse.waiting() {
+                    String::new()
+                } else {
+                    n(&self.browse.page_data.facets["counts"]["status"][i])
+                },
                 self.browse.filters.status == i,
                 cx,
                 move |a, _, cx| {
@@ -177,9 +237,7 @@ impl Screens {
         }
         body = body.child(quick);
         let items = self.browse.page_data.titles.as_slice();
-        if (self.browse.loading || self.browse.syncing) && items.is_empty() {
-            body = body.child(note("Загрузка каталога…"));
-        } else if items.is_empty() {
+        if items.is_empty() && !self.browse.waiting() {
             body = body.child(
                 div()
                     .flex()
@@ -187,7 +245,11 @@ impl Screens {
                     .items_center()
                     .py_8()
                     .gap(px(GROUP_GAP))
-                    .child(note(if self.browse.query.is_empty() {
+                    .child(note(if self.browse.syncing {
+                        "Среди загруженных тайтлов совпадений пока нет."
+                    } else if self.browse.catalog_status.error.is_some() {
+                        "Не удалось загрузить каталог. Проверьте подключение и повторите попытку."
+                    } else if self.browse.query.is_empty() {
                         "В каталоге пока нет тайтлов."
                     } else {
                         "По этим условиям ничего нет."

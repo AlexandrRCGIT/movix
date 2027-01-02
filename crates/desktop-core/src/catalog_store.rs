@@ -76,20 +76,38 @@ pub fn page(dir: &Path, server: &str, request: Value) -> std::result::Result<Val
         .map_err(|e| e.to_string())
 }
 
+pub(crate) struct Preview {
+    db: Connection,
+    pub total: u64,
+}
+impl Preview {
+    pub fn load(file: std::fs::File, manifest: &Manifest) -> Option<Self> {
+        import::preview(file, manifest).ok()
+    }
+    pub fn page(&self, server: &str, request: Value) -> std::result::Result<Value, String> {
+        query::page(&self.db, server, request).map_err(|e| e.to_string())
+    }
+    pub fn title(&self, id: &str) -> std::result::Result<Value, String> {
+        read_title(&self.db, id)
+            .map(|v| v.unwrap_or(Value::Null))
+            .map_err(|e| e.to_string())
+    }
+}
+fn read_title(db: &Connection, id: &str) -> Result<Option<Value>> {
+    let body: Option<String> = db
+        .query_row(
+            "SELECT document FROM aliases JOIN details USING(title_id) WHERE alias=?",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    body.map(|v| serde_json::from_str(&v).map_err(|_| Error::Invalid))
+        .transpose()
+}
 pub fn title(dir: &Path, id: &str) -> std::result::Result<Value, String> {
-    read(dir, |db| {
-        let body: Option<String> = db
-            .query_row(
-                "SELECT document FROM aliases JOIN details USING(title_id) WHERE alias=?",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        body.map(|v| serde_json::from_str(&v).map_err(|_| Error::Invalid))
-            .transpose()
-    })
-    .map(|v| v.flatten().unwrap_or(Value::Null))
-    .map_err(|e| e.to_string())
+    read(dir, |db| read_title(db, id))
+        .map(|v| v.flatten().unwrap_or(Value::Null))
+        .map_err(|e| e.to_string())
 }
 
 pub fn resolve(dir: &Path, server: &str, ids: Vec<String>) -> std::result::Result<Value, String> {
