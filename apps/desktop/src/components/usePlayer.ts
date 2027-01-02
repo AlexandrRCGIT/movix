@@ -12,12 +12,13 @@ const initial: PlayerStateDto = {
 };
 
 let generation = 0;
-const config = () => invoke<{ events: boolean; trace: boolean }>("player_config");
+const config = () => invoke<{ events: boolean; trace: boolean; rustPlayer: boolean }>("player_config");
 
 export function usePlayer(titleId: string, episode: Episode, actionAt: number | undefined,
   visible: boolean, onEnd: () => void, onReset: () => void, failure: string) {
 
   const [state, setState] = useState(initial);
+  const [rustPlayer, setRustPlayer] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [embed, setEmbed] = useState<string | null>(null);
   const [sources, setSources] = useState<StreamSource[]>([]);
@@ -148,6 +149,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
     void (async () => {
       const flags = await config();
       if (!active()) return;
+      setRustPlayer(flags.rustPlayer && !episode.stream_url);
       if (flags.trace) {
         mark.current = event => {
           void invoke("player_mark", { sessionId: id, event, ms: event === "action" ? 0 : performance.now() - start });
@@ -178,7 +180,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
       setSelectedQuality(list[0].quality);
       const { resume, paused } = pending.current;
       mark.current("load");
-      await invoke("player_load", { url: list[0].url, sessionId: id, resume, paused, events: !!unlisten });
+      await invoke("player_load", { url: list[0].url, sessionId: id, resume, paused, events: !!unlisten, torrent: !!episode.stream_url });
       if (!active()) return;
       window.clearTimeout(timeout);
       ready.current = true;
@@ -236,7 +238,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
       });
   }
   return {
-    state, setState, error, setError, sources, selectedQuality, current, pause, seek, embed,
+    state, setState, error, setError, sources, selectedQuality, current, pause, seek, embed, rustPlayer,
     embedTime: (seconds: number, duration: boolean) => {
       if (!duration) pending.current.resume = seconds;
       current.current = { ...current.current, [duration ? "duration_sec" : "position_sec"]: seconds };

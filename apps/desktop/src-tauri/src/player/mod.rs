@@ -1,4 +1,6 @@
 mod events;
+#[cfg(all(windows, feature = "rust-player"))]
+pub mod router;
 mod session;
 use libloading::Library;
 use serde::Serialize;

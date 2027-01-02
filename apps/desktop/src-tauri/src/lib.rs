@@ -9,7 +9,11 @@ mod torrent;
 
 use image_cache::{decode_query_url, ImageCache, ImageCacheStats};
 use movex_shared::{Episode, SearchFilter, StreamSource, TitleDetails, TitleSummary};
-use player::{PlayerController, PlayerStateDto};
+#[cfg(all(windows, feature = "rust-player"))]
+use player::router::Router as PlayerController;
+#[cfg(not(all(windows, feature = "rust-player")))]
+use player::PlayerController;
+use player::PlayerStateDto;
 use providers::{
     anilibria::{AniLibriaProvider, TorrentReleaseDto},
     AnimeProvider,
@@ -491,35 +495,57 @@ async fn player_load(
     resume: f64,
     paused: bool,
     events: bool,
+    torrent: Option<bool>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    macos_gl::ensure_video_view(&window, &state.video_view_ptr, &state.player)?;
-
-    #[cfg(target_os = "windows")]
-    {
-        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
-        state.player.ensure_created(Some(hwnd.0 as isize))?;
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = window;
-        state.player.ensure_created(None)?;
-    }
-
     use tauri::Emitter;
-    state
-        .player
-        .load_url(&url, session_id, resume, paused, move |snapshot| {
+    let emit = move |window: WebviewWindow| {
+        move |snapshot: PlayerStateDto| {
             if events {
                 let _ = window.emit("player-state", snapshot);
             }
-        })
+        }
+    };
+    #[cfg(all(windows, feature = "rust-player"))]
+    {
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        state.player.load(
+            hwnd.0 as isize,
+            torrent.unwrap_or(false),
+            url,
+            session_id,
+            resume,
+            paused,
+            emit(window),
+        )
+    }
+    #[cfg(not(all(windows, feature = "rust-player")))]
+    {
+        let _ = torrent;
+        #[cfg(target_os = "macos")]
+        macos_gl::ensure_video_view(&window, &state.video_view_ptr, &state.player)?;
+
+        #[cfg(target_os = "windows")]
+        {
+            let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+            state.player.ensure_created(Some(hwnd.0 as isize))?;
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = window;
+            state.player.ensure_created(None)?;
+        }
+
+        state
+            .player
+            .load_url(&url, session_id, resume, paused, emit(window))
+    }
 }
 
 #[tauri::command]
 fn player_config() -> serde_json::Value {
     serde_json::json!({
+        "rustPlayer": cfg!(all(windows, feature = "rust-player")),
         "events": std::env::var("MOVEX_PLAYER_EVENTS").as_deref() == Ok("1"),
         "trace": std::env::var("MOVEX_PLAYER_TRACE").as_deref() == Ok("1")
     })

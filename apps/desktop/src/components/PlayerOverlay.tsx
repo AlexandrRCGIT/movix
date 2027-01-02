@@ -146,7 +146,7 @@ export function PlayerOverlay({
   const advanced = useRef(false);
   const recorded = useRef(false);
   const { state, setState, error, setError, sources, selectedQuality, current, pause, seek,
-    closePlayer, switchQuality, retry, embed, embedTime } = usePlayer(titleId, episode, actionAt, controlsVisible || playlistOpen,
+    closePlayer, switchQuality, retry, embed, embedTime, rustPlayer } = usePlayer(titleId, episode, actionAt, controlsVisible || playlistOpen,
     () => {
       if (autoplayEnabled && hasNextEpisode) setNextCountdown(5);
     }, () => {
@@ -886,8 +886,8 @@ export function PlayerOverlay({
             <div className="flex items-center gap-2">
               {voiceMenu}
 
-              <UpscalePicker en={locale === "en"} quality={selectedQuality} speed={state.speed}
-                value={upscale} onChange={changeUpscale} open={pickerOpen} setOpen={setPickerOpen} />
+              {!rustPlayer && <UpscalePicker en={locale === "en"} quality={selectedQuality} speed={state.speed}
+                value={upscale} onChange={changeUpscale} open={pickerOpen} setOpen={setPickerOpen} />}
 
               <MenuSelect label={locale === "en" ? "Speed" : "Скорость"} icon={<Gauge size={14}/>}
                 value={String(state.speed)} onChange={id => handleSetSpeed(Number(id))}
