@@ -105,6 +105,16 @@ impl VideoSink for Window {
                 PatBlt(dc, 0, 0, w, h, BLACKNESS);
                 self.previous = Some(dest);
             }
+            // The default BLACKONWHITE mode combines shrinking pixels with
+            // bitwise AND, which corrupts colour gradients and line art.
+            let saved = SaveDC(dc);
+            if saved == 0 || !configure_scaling(dc) {
+                if saved != 0 {
+                    RestoreDC(dc, saved);
+                }
+                ReleaseDC(hwnd, dc);
+                return Err("Cannot configure video scaling".into());
+            }
             let rows = StretchDIBits(
                 dc,
                 dest.0,
@@ -120,11 +130,65 @@ impl VideoSink for Window {
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
+            RestoreDC(dc, saved);
             ReleaseDC(hwnd, dc);
             if rows == -1 {
                 return Err("Video output failed".into());
             }
         }
         Ok(())
+    }
+}
+
+unsafe fn configure_scaling(dc: HDC) -> bool {
+    SetStretchBltMode(dc, HALFTONE) != 0 && SetBrushOrgEx(dc, 0, 0, std::ptr::null_mut()) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downscaling_adjacent_gray_levels_preserves_brightness() {
+        unsafe {
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = 4;
+            info.bmiHeader.biHeight = -4;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            let bitmap = CreateBitmap(2, 2, 1, 32, std::ptr::null());
+            let old = SelectObject(dc, bitmap);
+            let pixels = [0xff7f7f7fu32, 0xff808080].repeat(8);
+            let draw = || {
+                StretchDIBits(
+                    dc,
+                    0,
+                    0,
+                    2,
+                    2,
+                    0,
+                    0,
+                    4,
+                    4,
+                    pixels.as_ptr().cast(),
+                    &info,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+                GetPixel(dc, 0, 0) & 0x00ffffff
+            };
+            let before = draw();
+            assert!(configure_scaling(dc));
+            let after = draw();
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            eprintln!("Default {before:06x}, filtered {after:06x}");
+            for shift in [0, 8, 16] {
+                assert!((126..=129).contains(&((after >> shift) & 255)));
+            }
+        }
     }
 }
