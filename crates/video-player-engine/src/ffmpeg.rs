@@ -327,13 +327,36 @@ impl Convert<frame::Video> for Bgra {
 
 pub type Reader = Pipeline<Input, codec::decoder::Audio, codec::decoder::Video, Stereo, Bgra>;
 
+fn decode_mode(value: Option<&str>) -> DecodeMode {
+    match value {
+        Some("d3d11va") => DecodeMode::Hardware,
+        Some("auto") => DecodeMode::Auto,
+        _ => DecodeMode::Software,
+    }
+}
+
+/// Keep software decoding as the default until a true GPU-to-GPU presentation
+/// path eliminates readback. The 1080p synthetic release comparison measured
+/// higher process CPU time and private commit with D3D11VA + CPU BGRA readback.
+/// Set MOVEX_HWDEC=auto for opportunistic D3D11VA or d3d11va to require it.
 pub fn open(url: &str, cancel: Arc<AtomicBool>) -> Result<Reader> {
-    let mode = match std::env::var("MOVEX_HWDEC").as_deref() {
-        Ok("software") | Ok("cpu") => DecodeMode::Software,
-        Ok("d3d11va") => DecodeMode::Hardware,
-        _ => DecodeMode::Auto,
-    };
+    let mode = decode_mode(std::env::var("MOVEX_HWDEC").ok().as_deref());
     open_with_decode_mode(url, cancel, mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_mode, DecodeMode};
+
+    #[test]
+    fn hardware_decode_requires_opt_in() {
+        assert_eq!(decode_mode(None), DecodeMode::Software);
+        assert_eq!(decode_mode(Some("software")), DecodeMode::Software);
+        assert_eq!(decode_mode(Some("cpu")), DecodeMode::Software);
+        assert_eq!(decode_mode(Some("unknown")), DecodeMode::Software);
+        assert_eq!(decode_mode(Some("auto")), DecodeMode::Auto);
+        assert_eq!(decode_mode(Some("d3d11va")), DecodeMode::Hardware);
+    }
 }
 
 pub fn open_with_decode_mode(

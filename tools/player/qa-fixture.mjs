@@ -3,6 +3,8 @@
 // Start after . ./tools/player/prepare-engine.ps1:
 //   node tools/player/qa-fixture.mjs [--regenerate]
 // HTTP: 127.0.0.1:17862/qa-1080p.mp4 or /qa-1080p.m3u8
+// Let QA_FIXTURE_SECONDS=90 and QA_FIXTURE_PORT=17863 use a separate longer fixture.
+// This remuxes the generated 60s fixture without re-encoding when available.
 import { execFileSync } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync, unlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -10,8 +12,13 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const dir = fileURLToPath(new URL("../../target/qa-fixture-v1/", import.meta.url));
-const port = Number(process.env.QA_FIXTURE_PORT ?? 17862);
+const duration = Number(process.env.QA_FIXTURE_SECONDS ?? 60);
+if (!Number.isInteger(duration) || duration < 12 || duration > 300 || duration % 2 !== 0) {
+  throw new Error("QA_FIXTURE_SECONDS must be an even integer from 12 to 300");
+}
+const baseDir = fileURLToPath(new URL("../../target/qa-fixture-v1/", import.meta.url));
+const dir = duration === 60 ? baseDir : fileURLToPath(new URL("../../target/qa-fixture-v1-" + duration + "s/", import.meta.url));
+const port = Number(process.env.QA_FIXTURE_PORT ?? (duration === 60 ? 17862 : 17863));
 if (!Number.isInteger(port) || port < 1024 || port > 65535) {
   throw new Error("QA_FIXTURE_PORT must be an integer from 1024 to 65535");
 }
@@ -32,7 +39,7 @@ function validCache() {
   try {
     const listing = readFileSync(join(dir, playlist), "utf8");
     const names = listing.split(/\r?\n/).filter((line) => line && !line.startsWith("#"));
-    return listing.includes("#EXT-X-ENDLIST") && names.length === 30 &&
+    return listing.includes("#EXT-X-ENDLIST") && names.length >= Math.floor(duration / 2) && names.length <= Math.ceil(duration / 2) + 1 &&
       statSync(join(dir, mp4)).size > 0 &&
       names.every((name) => segment.test(name) && statSync(join(dir, name)).size > 0);
   } catch {
@@ -47,21 +54,27 @@ function ffmpeg(...args) {
 }
 if (process.argv.includes("--regenerate") || !validCache()) {
   if (existsSync(join(dir, marker))) unlinkSync(join(dir, marker));
-  console.log("Generating 60 seconds of synthetic 1920x1080 30 FPS H.264/AAC...");
-  ffmpeg(
+  const source = join(baseDir, mp4);
+  if (duration !== 60 && existsSync(join(baseDir, marker)) && existsSync(source)) {
+    console.log("Remuxing " + duration + " seconds from the synthetic 60s fixture (stream copy)...");
+    ffmpeg("-stream_loop", "-1", "-i", source, "-t", String(duration), "-c", "copy", "-movflags", "+faststart", mp4);
+  } else {
+    console.log("Generating " + duration + " seconds of synthetic 1920x1080 30 FPS H.264/AAC...");
+    ffmpeg(
     "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
     "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000",
-    "-t", "60", "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+    "-t", String(duration), "-c:v", "libx264", "-preset", "fast", "-crf", "18",
     "-pix_fmt", "yuv420p", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
     "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "48000",
     "-movflags", "+faststart", mp4,
-  );
+    );
+  }
   ffmpeg(
     "-i", mp4, "-c", "copy", "-hls_time", "2", "-hls_list_size", "0",
     "-hls_playlist_type", "vod", "-hls_segment_filename", "qa-1080p-%03d.ts", playlist,
   );
-  writeFileSync(join(dir, marker), "1080p30:h264+aac:60s:2s-hls:v1\n");
+  writeFileSync(join(dir, marker), "1080p30:h264+aac:" + duration + "s:2s-hls:v1\n");
   if (!validCache()) throw new Error("QA fixture generation incomplete");
 }
 

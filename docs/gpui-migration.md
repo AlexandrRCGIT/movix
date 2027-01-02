@@ -23,3 +23,17 @@ Measure a release build, use a reproducible 1080p30 synthetic H.264/AAC clip and
 From repository root, initialize the pinned FFmpeg SDK in each shell with `./tools/player/prepare-engine.ps1`. The GPUI app has its own lockfile; run `cargo check --manifest-path apps/gpui/Cargo.toml` to validate it. Use `node tools/player/qa-fixture.mjs` in a separate terminal for local synthetic QA; then run the GPUI app with an explicit fixture URL via `cargo run --release --manifest-path apps/gpui/Cargo.toml -- http://127.0.0.1:17862/qa-1080p.mp4`. The `sample-engine.ps1` tool records CPU/memory and optionally NVIDIA GPU stats. Test software decode and strict D3D11VA separately. Never log signed playback URLs or credentials.
 
 Remaining engineering work includes a true GPU-resident frame path (platform-specific texture import/render shaders rather than CPU readback), selective frame resource reuse, sound-device latency compensation, and complete UI parity before replacing Tauri. No performance promise is made without measured results.
+
+## Decoder baseline — Windows / RTX 4060, 2027-01-02
+
+Synthetic 1920×1080 30 fps H.264/AAC, first 600 frames (20 seconds of media), separate release processes, ABBA software / hardware / hardware / software. Hardware strictly required D3D11 frames; both returned identical PTS range 0–19.966667 s, 600 frames per run. This diagnostic includes demux, decode, GPU readback and BGRA conversion, not sound playback, UI/presentation or VRAM. It is not a full app benchmark.
+
+| Mean of two runs | CPU decode | D3D11VA + readback |
+|---|---:|---:|
+| Process CPU seconds | 2.797 | 3.508 |
+| Wall time seconds | 2.811 | 3.435 |
+| Peak sampled working set MiB | 52.60 | 93.01 |
+| Peak sampled private commit MiB | 68.24 | 140.41 |
+| Private commit after drop MiB | 32.43 | 81.83 |
+
+Resource retention after drop is not proof of a leak. This measured path uses more CPU and RAM, so software is the default for now. `MOVEX_HWDEC=d3d11va` selects strict hardware mode; `MOVEX_HWDEC=auto` opts in to hardware with software fallback during initialization/format negotiation; `MOVEX_HWDEC=software` explicitly selects CPU. A transfer/device failure during playback is reported. Until a GPU-resident path is implemented, do not claim hardware decode makes the app more efficient. Ten engine unit tests passed after changing the default; 18 desktop-core tests and 31 legacy Tauri tests passed (live provider/account tests excluded).
