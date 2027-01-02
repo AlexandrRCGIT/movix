@@ -1,8 +1,10 @@
 [workspace]
 resolver = "2"
+exclude = ["apps/gpui"]
 members = [
     "crates/shared",
     "crates/video-player-engine",
+    "crates/desktop-core",
     "apps/server",
     "apps/desktop/src-tauri",
 ]
