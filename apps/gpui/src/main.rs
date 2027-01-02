@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use video_player_engine::{ffmpeg, mailbox::FrameMailbox, windows, Player, Status};
 
 const BG: u32 = 0x101013;
-const PANEL: u32 = 0x202026;
-const ACTIVE: u32 = 0x3a3b43;
+const PANEL: u32 = 0x28282d;
+const ACTIVE: u32 = 0x3d3d42;
 const FG: u32 = 0xf6f6f8;
 const MUTED: u32 = 0xa7a7b0;
 const BLUE: u32 = 0x70b7ff;
@@ -46,6 +46,7 @@ impl Page {
 struct AnimeView {
     page: Page,
     catalog: catalog::Catalog,
+    logo: Option<Arc<RenderImage>>,
     catalog_ready: bool,
     smoke: Option<smoke::SmokeLog>,
     pending_pts: Option<f64>,
@@ -75,6 +76,7 @@ impl AnimeView {
         Self {
             page: Page::Catalog,
             catalog: catalog::Catalog::new(cx),
+            logo: load_brand_logo(),
             catalog_ready: false,
             smoke,
             pending_pts: None,
@@ -330,62 +332,119 @@ impl AnimeView {
         .detach();
     }
 
-    fn button(
-        &self,
-        id: &'static str,
-        text: impl Into<gpui::SharedString>,
-        selected: bool,
-        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id(id)
-            .px_4()
-            .py_2()
-            .rounded_md()
-            .bg(rgb(if selected { ACTIVE } else { PANEL }))
-            .hover(|style| style.bg(rgb(ACTIVE)))
+    fn nav(&self, width: f32, cx: &Context<Self>) -> Div {
+        use gpui::FontWeight;
+        let mut brand = div()
+            .id("brand")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.0))
             .cursor_pointer()
-            .text_color(rgb(FG))
-            .child(text.into())
-            .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
-    }
-
-    fn nav(&self, cx: &Context<Self>) -> Div {
-        let mut row = div().flex().gap_2().items_center();
-        for (page, id) in [
-            (Page::Catalog, "nav-catalog"),
-            (Page::Favorites, "nav-favorites"),
-            (Page::History, "nav-history"),
-            (Page::Account, "nav-account"),
-            (Page::Settings, "nav-settings"),
-            (Page::Player, "nav-player"),
-        ] {
-            row = row.child(self.button(
-                id,
-                page.name(),
-                self.page == page,
-                move |this, window, cx| this.navigate(page, window, cx),
-                cx,
-            ));
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.catalog.reset_detail();
+                this.navigate(Page::Catalog, window, cx);
+            }));
+        if let Some(logo) = &self.logo {
+            brand = brand.child(img(logo.clone()).w(px(32.0)).h(px(32.0)).rounded_full());
         }
+        let brand = brand.child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(16.0))
+                .child("AnimeView"),
+        );
+        let mut tabs = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(4.0))
+            .p(px(4.0))
+            .rounded_full()
+            .bg(rgb(0x1e1e22));
+        for (page, id, tab_width, path) in [
+            (
+                Page::Catalog,
+                "nav-catalog",
+                104.0,
+                "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+            ),
+            (
+                Page::Favorites,
+                "nav-favorites",
+                134.0,
+                "M6 3h12v18l-6-4-6 4z",
+            ),
+            (
+                Page::History,
+                "nav-history",
+                108.0,
+                "M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l4 2",
+            ),
+        ] {
+            let on = self.page == page && !self.catalog.detail_active();
+            let ink = if on { FG } else { MUTED };
+            tabs = tabs.child(
+                div()
+                    .id(id)
+                    .w(px(tab_width))
+                    .h(px(34.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .rounded_full()
+                    .bg(if on {
+                        rgba(0x3d3d42ff)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .hover(|style| style.bg(rgb(ACTIVE)))
+                    .text_color(rgb(ink))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .child(nav_icon(path, 14.0, ink))
+                    .child(page.name())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.catalog.reset_detail();
+                        this.navigate(page, window, cx);
+                    })),
+            );
+        }
+
+        let right = div().flex().flex_shrink_0().items_center().gap(px(8.0))
+            .child(div().w(px((width*0.2).clamp(185.0,320.0))).h(px(36.0))
+                .child(self.catalog.search(cx)))
+            .child(div().id("nav-account").w(px(32.0)).h(px(32.0)).flex()
+                .items_center().justify_center().bg(rgb(0x24384f)).rounded_full()
+                .hover(|style| style.bg(rgb(ACTIVE))).cursor_pointer()
+                .child(nav_icon("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0M6 19a6 5 0 0 1 12 0",19.0,0xb9dbff))
+                .on_click(cx.listener(|this,_,window,cx| this.navigate(Page::Account,window,cx))))
+            .child(div().id("nav-settings").w(px(32.0)).h(px(32.0)).flex()
+                .items_center().justify_center().rounded_full().border_1()
+                .border_color(rgb(if self.page == Page::Settings {0x727276} else {0x303034}))
+                .bg(rgb(if self.page == Page::Settings {ACTIVE} else {0x1e1e22}))
+                .hover(|style| style.bg(rgb(ACTIVE))).cursor_pointer()
+                .child(nav_icon("M9 4l1-2h4l1 2 2 1 3-.1 2 4-2 2v2l2 2-2 4-3-.1-2 1-1 2h-4l-1-2-2-1-3 .1-2-4 2-2v-2L2 9l2-4 3 .1z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",16.0,if self.page == Page::Settings {FG} else {MUTED}))
+                .on_click(cx.listener(|this,_,window,cx| this.navigate(Page::Settings,window,cx))))
+            // Localization has not yet been ported; display the active locale without a fake toggle.
+            .child(div().w(px(38.0)).h(px(32.0)).flex().items_center().justify_center()
+                .rounded_full().border_1().border_color(rgb(0x303034)).bg(rgb(0x1e1e22))
+                .text_color(rgb(MUTED)).font_weight(FontWeight::BOLD).text_size(px(11.0)).child("RU"));
         div()
             .h(px(66.0))
+            .w_full()
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_between()
-            .px_6()
-            .child(div().text_xl().text_color(rgb(FG)).child("AnimeView"))
-            .child(row)
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(MUTED))
-                    .child("GPUI · EXPERIMENTAL"),
-            )
+            .px(px(24.0))
+            .bg(rgb(0x121216))
+            .child(brand)
+            .child(tabs)
+            .child(right)
     }
-
     // One inactivity timer at a time; mouse moves refresh the deadline without spawning
     // a task for every event. No polling renderer or idle perpetual animation.
     fn wake_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -457,6 +516,49 @@ impl AnimeView {
             }))
     }
 
+    fn player_icon(
+        &self,
+        id: &'static str,
+        path: &str,
+        primary: bool,
+        top: bool,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let dim = if primary { 40.0 } else { 32.0 };
+        div()
+            .id(id)
+            .w(px(dim))
+            .h(px(dim))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(if primary {
+                rgba(0xf6f6f8ff)
+            } else if top {
+                rgba(0x1c1c1ef0)
+            } else {
+                rgba(0x00000000)
+            })
+            .hover(move |style| {
+                style.bg(if primary {
+                    rgba(0xdadadeff)
+                } else {
+                    rgba(0x343438f2)
+                })
+            })
+            .cursor_pointer()
+            .child(nav_icon(
+                path,
+                if primary { 20.0 } else { 18.0 },
+                if primary { BG } else { 0xccccd2 },
+            ))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                action(this, window, cx);
+                this.wake_chrome(window, cx);
+            }))
+    }
     fn player_view(&self, cx: &Context<Self>) -> impl IntoElement {
         let state = self.status.as_ref();
         let position = state.map_or(0.0, |s| s.position);
@@ -510,11 +612,11 @@ impl AnimeView {
             )));
         }
 
-        let mut controls = div().flex().flex_wrap().items_center().gap_1();
-        if self.player.is_none() || state.is_some_and(|s| s.ended || s.error.is_some()) {
-            controls = controls.child(self.player_button(
+        let play = if self.player.is_none() || state.is_some_and(|s| s.ended || s.error.is_some()) {
+            self.player_icon(
                 "open",
-                "Открыть / Повтор",
+                "M6 4l14 8-14 8z",
+                true,
                 false,
                 |this, window, cx| {
                     if let Some(url) = this.source.clone() {
@@ -522,12 +624,18 @@ impl AnimeView {
                     }
                 },
                 cx,
-            ));
+            )
+            .into_any_element()
         } else {
-            controls = controls.child(self.player_button(
+            self.player_icon(
                 "pause",
-                if self.paused { "▶" } else { "Ⅱ" },
+                if self.paused {
+                    "M6 4l14 8-14 8z"
+                } else {
+                    "M6 4h4v16H6z M14 4h4v16h-4z"
+                },
                 true,
+                false,
                 |this, _, cx| {
                     this.paused = !this.paused;
                     if let Some(player) = &this.player {
@@ -536,13 +644,76 @@ impl AnimeView {
                     cx.notify();
                 },
                 cx,
-            ));
+            )
+            .into_any_element()
+        };
+        let mut volume = div()
+            .w(px(80.0))
+            .h(px(22.0))
+            .relative()
+            .flex()
+            .items_center();
+        let volume_ratio = self.volume.clamp(0.0, 1.0);
+        volume = volume
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .h(px(4.0))
+                    .rounded_full()
+                    .bg(rgb(0x48484a))
+                    .child(
+                        div()
+                            .w(relative(volume_ratio))
+                            .h_full()
+                            .bg(rgb(FG))
+                            .rounded_full(),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(75.0 * volume_ratio))
+                    .size(px(10.0))
+                    .rounded_full()
+                    .bg(rgb(FG)),
+            );
+        let mut volume_hits = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .flex();
+        // Clickable strip: segments overlay one continuous visual slider.
+        for n in 0..=10usize {
+            let set = n as f32 / 10.0;
+            volume_hits = volume_hits.child(
+                div()
+                    .id(("volume-step", n))
+                    .flex_1()
+                    .h_full()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.volume = set;
+                        if let Some(player) = &this.player {
+                            player.volume(set);
+                        }
+                        cx.notify();
+                    })),
+            );
         }
-
-        controls = controls
-            .child(self.player_button(
+        let volume = volume.child(volume_hits);
+        let controls = div()
+            .flex()
+            .w_full()
+            .items_center()
+            .gap(px(6.0))
+            .child(self.player_icon(
                 "back10",
-                "−10 с",
+                "M3 4v5h5 M3 9a9 9 0 1 1 0 7",
+                false,
                 false,
                 |this, _, _| {
                     if let Some(player) = &this.player {
@@ -553,9 +724,11 @@ impl AnimeView {
                 },
                 cx,
             ))
-            .child(self.player_button(
+            .child(play)
+            .child(self.player_icon(
                 "fwd10",
-                "+10 с",
+                "M21 4v5h-5 M21 9a9 9 0 1 0 0 7",
+                false,
                 false,
                 |this, _, _| {
                     if let Some(player) = &this.player {
@@ -564,13 +737,14 @@ impl AnimeView {
                 },
                 cx,
             ))
-            .child(self.player_button(
+            .child(self.player_icon(
                 "volume",
-                if self.volume == 0.0 {
-                    "Включить звук"
+                if self.volume > 0.0 {
+                    "M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14"
                 } else {
-                    "Без звука"
+                    "M3 9h4l5-4v14l-5-4H3z M16 9l5 6m0-6-5 6"
                 },
+                false,
                 false,
                 |this, _, cx| {
                     this.volume = if this.volume == 0.0 { 1.0 } else { 0.0 };
@@ -581,39 +755,22 @@ impl AnimeView {
                 },
                 cx,
             ))
+            .child(volume)
+            .child(div().flex_1())
             .child(self.player_button(
-                "volume-down",
-                "− звук",
+                "stop",
+                "Стоп",
                 false,
-                |this, _, cx| {
-                    this.volume = (this.volume - 0.1).max(0.0);
-                    if let Some(player) = &this.player {
-                        player.volume(this.volume);
-                    }
-                    cx.notify();
-                },
-                cx,
-            ))
-            .child(self.player_button(
-                "volume-up",
-                format!("{}% +", (self.volume * 100.0).round()),
-                false,
-                |this, _, cx| {
-                    this.volume = (this.volume + 0.1).min(1.0);
-                    if let Some(player) = &this.player {
-                        player.volume(this.volume);
-                    }
-                    cx.notify();
-                },
+                |this, window, cx| this.stop(window, cx),
                 cx,
             ))
             .child(self.player_button(
                 "speed",
-                format!("{}×", self.speed),
+                format!("{}×  ▾", self.speed),
                 false,
                 |this, _, cx| {
                     this.speed = if this.speed >= 2.0 {
-                        1.0
+                        0.5
                     } else {
                         this.speed + 0.25
                     };
@@ -623,41 +780,7 @@ impl AnimeView {
                     cx.notify();
                 },
                 cx,
-            ))
-            .child(self.player_button(
-                "fit",
-                if self.cover {
-                    "Заполнение"
-                } else {
-                    "Вписать"
-                },
-                false,
-                |this, _, cx| {
-                    this.cover = !this.cover;
-                    cx.notify();
-                },
-                cx,
-            ))
-            .child(self.player_button(
-                "fullscreen",
-                "На весь экран",
-                false,
-                |_, window, _| window.toggle_fullscreen(),
-                cx,
-            ))
-            .child(self.player_button(
-                "stop",
-                "Стоп",
-                false,
-                |this, window, cx| this.stop(window, cx),
-                cx,
-            ))
-            .child(div().text_color(rgb(MUTED)).child(format!(
-                "{} / {}",
-                clock(position),
-                clock(duration)
-            )));
-
+            ));
         let seek = div()
             .id("seek")
             .w_full()
@@ -681,7 +804,7 @@ impl AnimeView {
             .child(
                 div()
                     .w_full()
-                    .h(px(5.0))
+                    .h(px(4.0))
                     .rounded_full()
                     .bg(rgba(0xffffff44))
                     .child(
@@ -702,7 +825,8 @@ impl AnimeView {
             .left_0()
             .right_0()
             .px(px(24.0))
-            .py(px(18.0))
+            .h(px(64.0))
+            .py(px(12.0))
             .flex()
             .items_center()
             .justify_between()
@@ -724,11 +848,35 @@ impl AnimeView {
                 },
                 cx,
             ))
-            .child(div().flex_1().text_lg().text_color(rgb(FG)).child(title))
-            .child(self.player_button(
-                "player-full-top",
-                "⛶",
+            .child(div().w(px(1.0)).h(px(16.0)).bg(rgb(PANEL)))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(15.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(FG))
+                    .child(title),
+            )
+            .child(self.player_icon(
+                "player-fit",
+                if self.cover {
+                    "M3 8V5q0-2 2-2h3M16 3h3q2 0 2 2v3M21 16v3q0 2-2 2h-3M8 21H5q-2 0-2-2v-3"
+                } else {
+                    "M6 2v14q0 2 2 2h14M2 6h14q2 0 2 2v14"
+                },
                 false,
+                true,
+                |this, _, cx| {
+                    this.cover = !this.cover;
+                    cx.notify();
+                },
+                cx,
+            ))
+            .child(self.player_icon(
+                "player-full-top",
+                "M14 3h7v7M21 3l-7 7M3 14v7h7M3 21l7-7",
+                false,
+                true,
                 |_, window, _| window.toggle_fullscreen(),
                 cx,
             ));
@@ -748,6 +896,17 @@ impl AnimeView {
                 linear_color_stop(rgba(0x00000000), 0.0),
                 linear_color_stop(rgba(0x000000ee), 1.0),
             ))
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .justify_between()
+                    .text_color(rgb(0xccccd2))
+                    .font_family("Consolas")
+                    .text_size(px(12.0))
+                    .child(clock(position))
+                    .child(clock(duration)),
+            )
             .child(seek)
             .child(controls);
         let chrome = self.chrome_visible
@@ -770,16 +929,36 @@ impl AnimeView {
     }
 }
 
-fn clock(seconds: f64) -> String {
-    let seconds = seconds.max(0.0) as u64;
-    format!(
-        "{:02}:{:02}:{:02}",
-        seconds / 3600,
-        (seconds / 60) % 60,
-        seconds % 60
-    )
+fn nav_icon(path: &str, size: f32, color: u32) -> gpui::Svg {
+    let source = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="{path}"/></svg>"##
+    );
+    gpui::svg()
+        .data(source.as_bytes())
+        .w(px(size))
+        .h(px(size))
+        .text_color(rgb(color))
 }
-
+fn load_brand_logo() -> Option<Arc<RenderImage>> {
+    let mut buffer =
+        image::load_from_memory(include_bytes!("../../desktop/src-tauri/icons/128x128.png"))
+            .ok()?
+            .to_rgba8();
+    for p in buffer.pixels_mut() {
+        p.0.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(smallvec::smallvec![
+        image::Frame::new(buffer)
+    ])))
+}
+fn clock(seconds: f64) -> String {
+    let t = seconds.max(0.0) as u64;
+    if t >= 3600 {
+        format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
+    } else {
+        format!("{}:{:02}", t / 60, t % 60)
+    }
+}
 impl Render for AnimeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let first = if let (Some(log), Some(pts)) = (self.smoke.as_mut(), self.pending_pts.take()) {
@@ -793,18 +972,20 @@ impl Render for AnimeView {
         if let Some(old) = self.retired.take() {
             let _ = window.drop_image(old);
         }
+        let width = f32::from(window.viewport_size().width);
         let body = if self.page == Page::Player {
             self.player_view(cx).into_any_element()
         } else {
-            self.catalog.render(self.page, cx).into_any_element()
+            self.catalog.render(self.page, width, cx).into_any_element()
         };
         div()
             .size_full()
             .bg(rgb(BG))
             .text_color(rgb(FG))
+            .font_family("Segoe UI")
             .flex()
             .flex_col()
-            .children((self.page != Page::Player).then(|| self.nav(cx)))
+            .children((self.page != Page::Player).then(|| self.nav(width, cx)))
             .child(body)
     }
 }

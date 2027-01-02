@@ -2,8 +2,9 @@
 //! Network and storage work runs on a separate Tokio executor.
 use crate::{AnimeView, Page};
 use gpui::{
-    div, img, prelude::*, px, rgb, AnyElement, ClickEvent, Context, Div, FocusHandle, KeyDownEvent,
-    RenderImage, Window,
+    div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba, AnyElement,
+    ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, RenderImage,
+    Window,
 };
 use movex_desktop_core::{
     accounts::{self, Action},
@@ -19,7 +20,7 @@ use std::{
 };
 
 const SIZE: usize = 24;
-const BG: u32 = 0x101013;
+const BG: u32 = 0x111113;
 const PANEL: u32 = 0x28282d;
 const MUTED: u32 = 0xa7a7b0;
 const BLUE: u32 = 0x70b7ff;
@@ -308,6 +309,7 @@ pub struct Catalog {
     genres: Vec<String>,
     list_mode: bool,
     show_filters: bool,
+    show_sort: bool,
     library_filter: usize,
     library_offset: usize,
     feature: usize,
@@ -385,6 +387,7 @@ impl Catalog {
             genres: Vec::new(),
             list_mode: prefs["list_mode"].as_bool().unwrap_or(false),
             show_filters: prefs["show_filters"].as_bool().unwrap_or(false),
+            show_sort: false,
             library_filter: 0,
             library_offset: 0,
             feature: 0,
@@ -790,31 +793,61 @@ impl Catalog {
         .detach();
         cx.notify();
     }
-    fn search(&self, cx: &Context<AnimeView>) -> AnyElement {
+    pub fn detail_active(&self) -> bool {
+        self.selected.is_some()
+    }
+    pub fn search(&self, cx: &Context<AnimeView>) -> AnyElement {
         div()
             .id("catalog-search")
             .track_focus(&self.focus)
-            .bg(rgb(PANEL))
-            .rounded_md()
+            .w_full()
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(rgb(0x1e1e21))
+            .rounded_full()
             .px_3()
-            .py_2()
-            .child(if self.query.is_empty() {
-                "Поиск по названию… (Enter)".into()
-            } else {
-                self.query.clone()
-            })
+            .child(div().text_size(px(16.)).text_color(rgb(MUTED)).child("⌕"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(14.))
+                    .text_color(rgb(if self.query.is_empty() {
+                        MUTED
+                    } else {
+                        0xf6f6f8
+                    }))
+                    .child(if self.query.is_empty() {
+                        "Поиск по названию…".into()
+                    } else {
+                        self.query.clone()
+                    }),
+            )
+            .child(
+                div()
+                    .bg(rgb(0x29292c))
+                    .rounded_md()
+                    .px_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .child("↵"),
+            )
             .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.catalog.focus.focus(w, cx)))
-            .on_key_down(cx.listener(|a, event: &KeyDownEvent, _, cx| {
-                let cat = &mut a.catalog;
+            .on_key_down(cx.listener(|a, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if key.key == "enter" {
-                    cat.offset = 0;
-                    cat.fetch(cx);
+                    a.catalog.reset_detail();
+                    a.navigate(Page::Catalog, window, cx);
+                    a.catalog.offset = 0;
+                    a.catalog.fetch(cx);
                 } else if key.key == "backspace" {
-                    cat.query.pop();
+                    a.catalog.query.pop();
                 } else if let Some(ch) = key.key_char.as_ref() {
-                    if !ch.chars().any(char::is_control) && cat.query.len() < 256 {
-                        cat.query.push_str(ch);
+                    if !ch.chars().any(char::is_control) && a.catalog.query.len() < 256 {
+                        a.catalog.query.push_str(ch);
                     }
                 }
                 cx.notify();
@@ -829,325 +862,852 @@ impl Catalog {
             .overflow_hidden()
             .bg(rgb(0x202026));
         if let Some(image) = self.images.get(url) {
-            panel = panel.child(img(image.clone()).size_full());
+            panel = panel.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover));
         }
         panel
     }
-    fn card(&self, t: &Value, key: usize, cx: &Context<AnimeView>) -> Div {
-        let book = t.clone();
-        let open = t.clone();
-        let id = s(&t["id"]);
+    fn badge(&self, t: &Value, key: usize, hero: bool, cx: &Context<AnimeView>) -> AnyElement {
+        let saved = self.record(s(&t["id"]))["favorite"] == true;
+        let item = t.clone();
+        let size = if hero { 40. } else { 32. };
+        div()
+            .id(format!(
+                "{}-bookmark-{key}",
+                if hero { "hero" } else { "tile" }
+            ))
+            .size(px(size))
+            .rounded_full()
+            .bg(if saved {
+                rgba(0x0b203bf2)
+            } else if hero {
+                rgba(0xffffff23)
+            } else {
+                rgba(0x10101599)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(rgb(if saved { 0x8fcaff } else { 0xf6f6f8 }))
+            .text_size(px(20.))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgba(0xffffff40)))
+            .child(if saved { "⚑" } else { "⚐" })
+            .on_click(cx.listener(move |a, _, _, cx| a.catalog.bookmark(&item, cx)))
+            .into_any_element()
+    }
+    fn tile_meta(&self, t: &Value) -> String {
+        std::iter::once(n(&t["year"]))
+            .chain(
+                list(&t["genres"])
+                    .iter()
+                    .filter_map(|g| g.as_str().map(str::to_owned))
+                    .take(2),
+            )
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("  ·  ")
+    }
+    fn card(&self, t: &Value, key: usize, w: f32, cx: &Context<AnimeView>) -> Div {
+        let title = t.clone();
+        let caption = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_clamp(2)
+                    .child(name(t)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .truncate()
+                    .child(self.tile_meta(t)),
+            );
         if self.list_mode {
-            let genres = list(&t["genres"])
-                .iter()
-                .filter_map(|g| g.as_str().or_else(|| g["name"].as_str()))
-                .take(4)
-                .collect::<Vec<_>>()
-                .join(" · ");
             return div()
-                .w_full()
+                .w(px(w))
                 .flex()
                 .items_center()
                 .gap_3()
-                .p_3()
-                .rounded_lg()
-                .bg(rgb(0x19191d))
+                .p_2()
                 .child(
                     div()
                         .id(("card", key))
                         .flex()
-                        .flex_1()
                         .items_center()
-                        .gap_4()
-                        .cursor_pointer()
+                        .gap_3()
+                        .flex_1()
+                        .min_w_0()
                         .child(self.art(s(&t["poster_url"]), 68., 96.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(header(name(t)))
-                                .child(note(format!(
-                                    "{} · {} сер.",
-                                    n(&t["year"]),
-                                    n(&t["episodes_count"])
-                                )))
-                                .child(note(genres)),
-                        )
-                        .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                            a.catalog.open(open.clone(), cx)
-                        })),
+                        .child(caption)
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |a, _, _, cx| a.catalog.open(title.clone(), cx)),
+                        ),
                 )
-                .child(action(
-                    format!("bookmark-{key}"),
-                    if self.record(id)["favorite"] == true {
-                        "★ В избранном"
-                    } else {
-                        "＋ Избранное"
-                    },
-                    self.record(id)["favorite"] == true,
-                    cx,
-                    move |a, _, cx| a.catalog.bookmark(&book, cx),
-                ));
+                .child(self.badge(t, key, false, cx));
         }
+        let h = (w / 0.705).round();
+        let mut poster = div()
+            .relative()
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(15.))
+            .overflow_hidden()
+            .bg(rgb(0x25252b));
+        if let Some(art) = self
+            .images
+            .get(s(&t["poster_url"]))
+            .or_else(|| self.images.get(s(&t["backdrop"])))
+        {
+            poster = poster.child(img(art.clone()).size_full().object_fit(ObjectFit::Cover));
+        }
+        // The clickable poster and the bookmark are siblings, preventing the bookmark from opening details.
+        poster = poster.child(
+            div()
+                .id(("poster-open", key))
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .cursor_pointer()
+                .on_click(cx.listener({
+                    let title = title.clone();
+                    move |a, _, _, cx| a.catalog.open(title.clone(), cx)
+                })),
+        );
+        if let Some(score) = list(&t["ratings"]).iter().find_map(|r| {
+            r["score"]
+                .as_f64()
+                .or_else(|| s(&r["score"]).parse().ok())
+                .filter(|v| *v > 0. && *v <= 10.)
+        }) {
+            poster = poster.child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .bg(rgba(0x101015dd))
+                    .rounded_md()
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .text_color(rgb(0xffcd56))
+                            .text_size(px(14.))
+                            .child("★"),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.))
+                            .child(score.to_string()),
+                    ),
+            );
+        }
+        let amount = if t["format"] == "MOVIE" {
+            "Фильм".into()
+        } else if t["episodes_count"].as_u64().unwrap_or_default() > 0 {
+            format!("{} сер.", n(&t["episodes_count"]))
+        } else {
+            n(&t["season"])
+        };
+        if !amount.is_empty() {
+            poster = poster.child(
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .left_2()
+                    .bg(rgba(0x101015a0))
+                    .rounded_md()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(amount),
+            )
+        }
+        poster = poster.child(
+            div()
+                .absolute()
+                .top_2()
+                .right_2()
+                .child(self.badge(t, key, false, cx)),
+        );
         div()
+            .w(px(w))
             .flex()
             .flex_col()
-            .w(px(174.))
-            .gap_2()
-            .p_2()
-            .rounded_lg()
-            .bg(rgb(0x19191d))
+            .gap_3()
+            .child(poster)
             .child(
                 div()
                     .id(("card", key))
+                    .cursor_pointer()
+                    .child(caption)
+                    .on_click(cx.listener(move |a, _, _, cx| a.catalog.open(title.clone(), cx))),
+            )
+    }
+    fn grid(&self, items: &[Value], width: f32, cx: &Context<AnimeView>) -> Div {
+        let gap = if self.list_mode { 24. } else { 18. };
+        let cols = if self.list_mode {
+            (if width >= 760. { 2 } else { 1 })
+        } else {
+            (((width + gap) / 184.).floor() as usize).max(1)
+        };
+        let w = ((width + gap) / (cols as f32) - gap).floor();
+        let mut grid = div()
+            .flex()
+            .flex_col()
+            .gap(px(if self.list_mode { 6. } else { 26. }));
+        if self.loading && items.is_empty() {
+            grid = grid.child(div().flex().gap(px(gap)).children((0..cols).map(|_| {
+                div()
+                    .w(px(w))
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .cursor_pointer()
-                    .child(self.art(s(&t["poster_url"]), 164., 230.))
-                    .child(name(t))
-                    .child(note(format!(
-                        "{} · {} сер.",
-                        n(&t["year"]),
-                        n(&t["episodes_count"])
-                    )))
-                    .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                        a.catalog.open(open.clone(), cx)
-                    })),
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(w))
+                            .h(px((w / 0.705).round()))
+                            .rounded(px(15.))
+                            .bg(rgb(0x25252b)),
+                    )
+                    .child(
+                        div()
+                            .w(px(w * 0.58))
+                            .h(px(14.))
+                            .rounded_md()
+                            .bg(rgb(0x25252b)),
+                    )
+                    .child(
+                        div()
+                            .w(px(w * 0.38))
+                            .h(px(11.))
+                            .rounded_md()
+                            .bg(rgb(0x25252b)),
+                    )
+            })));
+        }
+        for (row, group) in items.chunks(cols).enumerate() {
+            grid = grid.child(
+                div().flex().gap(px(gap)).children(
+                    group
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| self.card(t, row * cols + i, w, cx)),
+                ),
+            );
+        }
+        grid
+    }
+    fn hero(&self, t: &Value, width: f32, viewport: f32, cx: &Context<AnimeView>) -> Div {
+        let h = (viewport * 0.26).clamp(280., 385.);
+        let pad = (viewport * 0.03).clamp(28., 52.);
+        let title_size = (viewport * 0.033).clamp(30., 58.);
+        let copy_width = (width * 0.60).min(680.) - 2. * pad;
+        let title = t.clone();
+        let mut hero = div()
+            .relative()
+            .w_full()
+            .h(px(h))
+            .overflow_hidden()
+            .rounded(px(24.))
+            .bg(rgb(0x161b22));
+        if let Some(art) = self
+            .images
+            .get(s(&t["backdrop"]))
+            .or_else(|| self.images.get(s(&t["poster_url"])))
+        {
+            hero = hero.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w(px(width * 0.78))
+                    .h_full()
+                    .child(img(art.clone()).size_full().object_fit(ObjectFit::Cover)),
+            );
+        }
+        hero = hero
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(rgba(0x141820ff), 0.18),
+                        linear_color_stop(rgba(0x14182000), 0.84),
+                    )),
             )
-            .child(action(
-                format!("bookmark-{key}"),
-                if self.record(id)["favorite"] == true {
-                    "★ В избранном"
-                } else {
-                    "＋ Избранное"
-                },
-                self.record(id)["favorite"] == true,
-                cx,
-                move |a, _, cx| a.catalog.bookmark(&book, cx),
-            ))
-    }
-    fn grid(&self, items: &[Value], cx: &Context<AnimeView>) -> Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_3()
-            .children(items.iter().enumerate().map(|(i, t)| self.card(t, i, cx)))
-    }
-    fn catalog_view(&self, cx: &Context<AnimeView>) -> Div {
-        let featured = list(&self.page_data["featured"]);
-        let mut body = div().flex().flex_col().gap_4();
-        if self.query.trim().is_empty() {
-            if let Some(t) = featured.get(self.feature) {
-                let title = t.clone();
-                body = body.child(
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgba(0x05060a00), 0.35),
+                        linear_color_stop(rgba(0x05060adb), 1.),
+                    )),
+            );
+        let synopsis = s(&t["synopsis"])
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        hero = hero.child(
+            div()
+                .absolute()
+                .left(px(pad))
+                .bottom(px(pad))
+                .w(px(copy_width))
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0xe4e6ed))
+                        .child(format!("Недавно обновлено  ·  {}", self.tile_meta(t))),
+                )
+                .child(
+                    div()
+                        .text_size(px(title_size))
+                        .font_weight(FontWeight::BOLD)
+                        .line_height(px(title_size * 1.04))
+                        .line_clamp(3)
+                        .child(name(t)),
+                )
+                .child(
+                    div()
+                        .max_w(px(480.))
+                        .text_size(px(14.))
+                        .line_height(px(20.3))
+                        .line_clamp(2)
+                        .text_color(rgb(0xdddfe3))
+                        .child(synopsis),
+                )
+                .child(
                     div()
                         .flex()
-                        .gap_4()
                         .items_center()
-                        .p_4()
-                        .rounded_lg()
-                        .bg(rgb(0x19191d))
-                        .child(self.art(s(&t["backdrop"]), 450., 230.))
+                        .gap_2()
+                        .pt_2()
                         .child(
                             div()
+                                .id("featured-open")
+                                .h(px(40.))
+                                .px_5()
+                                .rounded_full()
+                                .bg(rgb(0xffffff))
+                                .text_color(rgb(BG))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(14.))
                                 .flex()
-                                .flex_col()
-                                .flex_1()
+                                .items_center()
                                 .gap_3()
-                                .child(note("Недавно обновлено"))
-                                .child(header(name(t)))
-                                .child(action(
-                                    "featured-open",
-                                    "Подробнее",
-                                    true,
-                                    cx,
-                                    move |a, _, cx| a.catalog.open(title.clone(), cx),
-                                ))
-                                .child(action(
-                                    "featured-next",
-                                    "Следующий",
-                                    false,
-                                    cx,
-                                    |a, _, cx| {
-                                        let count = list(&a.catalog.page_data["featured"]).len();
-                                        if count > 0 {
-                                            a.catalog.feature = (a.catalog.feature + 1) % count;
-                                            a.catalog.fetch_art(cx);
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                        ),
-                );
+                                .cursor_pointer()
+                                .child("Подробнее")
+                                .child("›")
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    a.catalog.open(title.clone(), cx)
+                                })),
+                        )
+                        .child(self.badge(t, 0, true, cx)),
+                ),
+        );
+        let count = list(&self.page_data["featured"]).len();
+        if count > 1 {
+            let arrow = |id: &'static str, label: &'static str, back: bool| {
+                div()
+                    .id(id)
+                    .size(px(40.))
+                    .rounded_full()
+                    .bg(rgba(0xffffff23))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(27.))
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        let count = list(&a.catalog.page_data["featured"]).len();
+                        if count > 0 {
+                            let i = a.catalog.feature;
+                            a.catalog.feature = if back {
+                                (i + count - 1) % count
+                            } else {
+                                (i + 1) % count
+                            };
+                            a.catalog.fetch_art(cx);
+                            cx.notify();
+                        }
+                    }))
+            };
+            hero = hero.child(
+                div()
+                    .absolute()
+                    .right(px(28.))
+                    .bottom(px(30.))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(arrow("featured-prev", "‹", true))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .children((0..count).map(|i| {
+                                div()
+                                    .id(("feature-dot", i))
+                                    .size(px(if i == self.feature { 9. } else { 7. }))
+                                    .rounded_full()
+                                    .bg(rgb(if i == self.feature {
+                                        0xf6f6f8
+                                    } else {
+                                        0x59595d
+                                    }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |a, _, _, cx| {
+                                        a.catalog.feature = i;
+                                        a.catalog.fetch_art(cx);
+                                        cx.notify();
+                                    }))
+                            })),
+                    )
+                    .child(arrow("featured-next", "›", false)),
+            );
+        }
+        hero
+    }
+    fn chip(
+        &self,
+        id: String,
+        label: String,
+        count: String,
+        selected: bool,
+        cx: &Context<AnimeView>,
+        f: impl Fn(&mut AnimeView, &mut Window, &mut Context<AnimeView>) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .h(px(32.))
+            .rounded_full()
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(rgb(if selected { 0x19344f } else { 0x1c1c1f }))
+            .text_color(rgb(if selected { 0x9ed0ff } else { 0xd7d7de }))
+            .text_size(px(13.))
+            .cursor_pointer()
+            .child(label)
+            .children((!count.is_empty()).then(|| {
+                div()
+                    .text_color(rgb(if selected { 0x88aed1 } else { 0xa1a1a7 }))
+                    .text_size(px(12.))
+                    .child(count)
+            }))
+            .on_click(cx.listener(move |a, _, w, cx| f(a, w, cx)))
+            .into_any_element()
+    }
+    fn catalog_view(&self, viewport: f32, width: f32, cx: &Context<AnimeView>) -> Div {
+        let featured = list(&self.page_data["featured"]);
+        let active = [self.status, self.source, self.era, self.length, self.rating]
+            .iter()
+            .filter(|n| **n != 0)
+            .count()
+            + self.genres.len();
+        let mut body = div().flex().flex_col().gap_3().pt_2();
+        if self.offset == 0 && self.query.trim().is_empty() && active == 0 && !self.show_filters {
+            if let Some(t) = featured.get(self.feature) {
+                body = body.child(self.hero(t, width, viewport, cx));
             }
         }
-        body = body
-            .child(header(format!("Каталог · {}", n(&self.page_data["total"]))))
-            .child(self.search(cx))
-            .child(
+        let total = self.page_data["total"].as_u64().unwrap_or(0) as usize;
+        let sorts = [
+            "По обновлению",
+            "Сначала новые",
+            "Сначала старые",
+            "По названию",
+            "Больше серий",
+            "По моим вкусам",
+            "Рейтинг ↓",
+            "Рейтинг ↑",
+        ];
+        let control = |id: &'static str,
+                       label: String,
+                       active: bool,
+                       f: fn(&mut AnimeView, &mut Context<AnimeView>)| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(35.))
+                .px_3()
+                .rounded(px(12.))
+                .bg(rgb(0x252529))
+                .text_color(rgb(if active { BLUE } else { 0xf6f6f8 }))
+                .text_size(px(13.))
+                .cursor_pointer()
+                .child(label)
+                .on_click(cx.listener(move |a, _, _, cx| f(a, cx)))
+        };
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .pt_4()
+                .child(
+                    div()
+                        .text_size(px(30.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(if self.query.trim().is_empty() {
+                            "Каталог"
+                        } else {
+                            "Поиск"
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .text_color(rgb(MUTED))
+                        .pt_2()
+                        .child(if self.loading && self.page_data.is_null() {
+                            "…".into()
+                        } else {
+                            total.to_string()
+                        }),
+                )
+                .child(div().flex_1())
+                .child(control(
+                    "filters",
+                    if active > 0 {
+                        format!("☷  Фильтры  {active}")
+                    } else {
+                        "☷  Фильтры".into()
+                    },
+                    self.show_filters,
+                    |a, cx| {
+                        a.catalog.show_filters = !a.catalog.show_filters;
+                        a.catalog.show_sort = false;
+                        a.catalog.persist_preferences();
+                        cx.notify();
+                    },
+                ))
+                .child(control(
+                    "sort",
+                    format!("{}   ▾", sorts.get(self.sort).unwrap_or(&sorts[0])),
+                    self.show_sort,
+                    |a, cx| {
+                        a.catalog.show_sort = !a.catalog.show_sort;
+                        cx.notify();
+                    },
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .rounded(px(12.))
+                        .bg(rgb(0x252529))
+                        .p_1()
+                        .children([false, true].into_iter().map(|list| {
+                            div()
+                                .id(if list { "list-layout" } else { "grid-layout" })
+                                .w(px(35.))
+                                .h(px(28.))
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(if list == self.list_mode {
+                                    0x414145
+                                } else {
+                                    0x252529
+                                }))
+                                .text_color(rgb(if list == self.list_mode {
+                                    0xf6f6f8
+                                } else {
+                                    MUTED
+                                }))
+                                .text_size(px(18.))
+                                .cursor_pointer()
+                                .child(if list { "☷" } else { "⊞" })
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    a.catalog.list_mode = list;
+                                    a.catalog.persist_preferences();
+                                    cx.notify();
+                                }))
+                        })),
+                ),
+        );
+        if self.show_sort {
+            body = body.child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(action(
-                        "filters",
-                        "Фильтры",
-                        self.show_filters,
-                        cx,
-                        |a, _, cx| {
-                            a.catalog.show_filters = !a.catalog.show_filters;
-                            a.catalog.persist_preferences();
-                            cx.notify();
-                        },
-                    ))
-                    .child(action(
-                        "layout",
-                        if self.list_mode {
-                            "Список"
-                        } else {
-                            "Сетка"
-                        },
-                        self.list_mode,
-                        cx,
-                        |a, _, cx| {
-                            a.catalog.list_mode = !a.catalog.list_mode;
-                            a.catalog.persist_preferences();
-                            cx.notify();
-                        },
-                    ))
+                    .p_3()
+                    .rounded_lg()
+                    .bg(rgb(0x1b1b20))
+                    .children(sorts.into_iter().enumerate().map(|(i, label)| {
+                        self.chip(
+                            format!("sort-{i}"),
+                            label.into(),
+                            String::new(),
+                            self.sort == i,
+                            cx,
+                            move |a, _, cx| {
+                                a.catalog.sort = i;
+                                a.catalog.offset = 0;
+                                a.catalog.show_sort = false;
+                                a.catalog.fetch(cx)
+                            },
+                        )
+                    })),
+            );
+        }
+        let mut quick = div().flex().flex_wrap().gap_2();
+        for (i, label) in ["Все", "Выходят", "Завершены"].into_iter().enumerate()
+        {
+            quick = quick.child(self.chip(
+                format!("status-{i}"),
+                label.into(),
+                n(&self.page_data["counts"]["status"][i]),
+                self.status == i,
+                cx,
+                move |a, _, cx| {
+                    a.catalog.status = i;
+                    a.catalog.offset = 0;
+                    a.catalog.fetch(cx)
+                },
+            ));
+        }
+        if !self.show_filters && active == 0 {
+            for g in list(&self.page_data["genres"]).iter().take(4) {
+                let genre = s(&g[0]).to_owned();
+                if !genre.is_empty() {
+                    quick = quick.child(self.genre_chip(genre, n(&g[1]), cx));
+                }
+            }
+        } else if !self.show_filters {
+            for genre in &self.genres {
+                quick = quick.child(self.genre_chip(genre.clone(), String::new(), cx));
+            }
+            if active > 0 {
+                quick = quick.child(self.chip(
+                    "reset-filters".into(),
+                    "Сбросить".into(),
+                    String::new(),
+                    false,
+                    cx,
+                    |a, _, cx| {
+                        a.catalog.status = 0;
+                        a.catalog.source = 0;
+                        a.catalog.era = 0;
+                        a.catalog.length = 0;
+                        a.catalog.rating = 0;
+                        a.catalog.genres.clear();
+                        a.catalog.offset = 0;
+                        a.catalog.fetch(cx)
+                    },
+                ));
+            }
+        }
+        body = body.child(quick);
+        if self.show_filters {
+            let mut filters = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .rounded_lg()
+                .bg(rgb(0x1b1b20));
+            for (facet, labels, selected) in [
+                (
+                    "source",
+                    vec!["Все источники", "AniLibria", "Kodik", "Оба"],
+                    self.source,
+                ),
+                (
+                    "era",
+                    vec!["Любой год", "С 2020", "2010–2019", "До 2010"],
+                    self.era,
+                ),
+                (
+                    "length",
+                    vec!["Любая длина", "Фильмы", "2–13", "14–26", "27+"],
+                    self.length,
+                ),
+                (
+                    "rating",
+                    vec!["Рейтинг", "★ 6+", "★ 7+", "★ 8+", "★ 9+"],
+                    self.rating,
+                ),
+            ] {
+                filters = filters.child(div().flex().flex_wrap().gap_2().children(
+                    labels.into_iter().enumerate().map(|(i, label)| {
+                        self.chip(
+                            format!("{facet}-{i}"),
+                            label.into(),
+                            n(&self.page_data["counts"][facet][i]),
+                            i == selected,
+                            cx,
+                            move |a, _, cx| {
+                                let c = &mut a.catalog;
+                                match facet {
+                                    "source" => c.source = i,
+                                    "era" => c.era = i,
+                                    "length" => c.length = i,
+                                    _ => c.rating = i,
+                                };
+                                c.offset = 0;
+                                c.fetch(cx);
+                            },
+                        )
+                    }),
+                ));
+            }
+            filters = filters.child(
+                div().flex().flex_wrap().gap_2().children(
+                    list(&self.page_data["genres"])
+                        .iter()
+                        .take(40)
+                        .filter_map(|g| {
+                            g[0].as_str()
+                                .map(|genre| self.genre_chip(genre.to_owned(), n(&g[1]), cx))
+                        }),
+                ),
+            );
+            body = body.child(filters);
+        }
+        let items = list(&self.page_data["titles"]);
+        if (self.loading || self.syncing) && items.is_empty() {
+            body = body.child(note("Загрузка каталога…"));
+        } else if items.is_empty() {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .py_8()
+                    .gap_3()
+                    .child(note(if self.query.is_empty() {
+                        "В каталоге пока нет тайтлов."
+                    } else {
+                        "По этим условиям ничего нет."
+                    }))
                     .child(action(
                         "refresh",
-                        "Обновить",
+                        "Обновить каталог",
                         false,
                         cx,
                         |a, _, cx| a.catalog.refresh("refresh", cx),
                     )),
             );
-        for (facet, labels, selected) in [
-            ("status", vec!["Все", "Выходят", "Завершены"], self.status),
-            (
-                "source",
-                vec!["Все источники", "AniLibria", "Kodik", "Оба"],
-                self.source,
-            ),
-            (
-                "era",
-                vec!["Любой год", "С 2020", "2010–2019", "До 2010"],
-                self.era,
-            ),
-            (
-                "length",
-                vec!["Любая длина", "Фильмы", "2–13", "14–26", "27+"],
-                self.length,
-            ),
-            (
-                "rating",
-                vec!["Рейтинг", "★ 6+", "★ 7+", "★ 8+", "★ 9+"],
-                self.rating,
-            ),
-            (
-                "sort",
-                vec![
-                    "По обновлению",
-                    "Новые",
-                    "Старые",
-                    "По названию",
-                    "По числу серий",
-                    "Рекомендации",
-                    "Рейтинг ↓",
-                    "Рейтинг ↑",
-                ],
-                self.sort,
-            ),
-        ] {
-            if facet != "status" && !self.show_filters {
-                continue;
-            }
-            body = body.child(div().flex().flex_wrap().gap_2().children(
-                labels.into_iter().enumerate().map(|(i, label)| {
-                    action(
-                        format!("{facet}-{i}"),
-                        label,
-                        i == selected,
-                        cx,
-                        move |a, _, cx| {
-                            let c = &mut a.catalog;
-                            match facet {
-                                "status" => c.status = i,
-                                "source" => c.source = i,
-                                "era" => c.era = i,
-                                "length" => c.length = i,
-                                "rating" => c.rating = i,
-                                _ => c.sort = i,
-                            }
-                            c.offset = 0;
-                            c.fetch(cx);
-                        },
-                    )
-                }),
-            ));
         }
-        if self.show_filters {
-            body = body.child(
-                div().flex().flex_wrap().gap_2().children(
-                    list(&self.page_data["genres"])
-                        .iter()
-                        .take(20)
-                        .filter_map(|g| g[0].as_str())
-                        .map(|g| {
-                            let genre = g.to_owned();
-                            let active = self.genres.contains(&genre);
-                            action(
-                                format!("genre-{genre}"),
-                                genre.clone(),
-                                active,
-                                cx,
-                                move |a, _, cx| {
-                                    let c = &mut a.catalog;
-                                    if c.genres.contains(&genre) {
-                                        c.genres.retain(|v| v != &genre)
-                                    } else {
-                                        c.genres.push(genre.clone())
-                                    }
-                                    c.offset = 0;
-                                    c.fetch(cx);
-                                },
-                            )
-                        }),
-                ),
-            );
-        }
-        if self.loading || self.syncing {
-            body = body.child(note("Загрузка каталога…"));
-        }
-        let items = list(&self.page_data["titles"]);
-        body = body.child(self.grid(items, cx));
-        let total = self.page_data["total"].as_u64().unwrap_or(0) as usize;
-        if total > 0 {
-            let mut paging = div().flex().items_center().gap_2();
-            if self.offset > 0 {
-                paging = paging.child(action("page-prev", "←", false, cx, |a, _, cx| {
-                    a.catalog.offset = a.catalog.offset.saturating_sub(SIZE);
-                    a.catalog.fetch(cx);
-                }));
+        body = body.child(div().pt_2().child(self.grid(items, width, cx)));
+        if total > SIZE || self.offset > 0 {
+            let pages = total.div_ceil(SIZE).max(1);
+            let current = self.offset / SIZE + 1;
+            let start = current.saturating_sub(2).max(1);
+            let finish = (start + 4).min(pages);
+            let mut page = div().flex().items_center().justify_center().gap_2();
+            if current > 1 {
+                page = page.child(self.chip(
+                    "page-prev".into(),
+                    "‹".into(),
+                    String::new(),
+                    false,
+                    cx,
+                    |a, _, cx| {
+                        a.catalog.offset = a.catalog.offset.saturating_sub(SIZE);
+                        a.catalog.fetch(cx)
+                    },
+                ));
             }
-            paging = paging.child(note(format!(
-                "{}–{} из {}",
-                self.offset + 1,
-                (self.offset + SIZE).min(total),
-                total
-            )));
-            if self.offset + SIZE < total {
-                paging = paging.child(action("page-next", "→", false, cx, |a, _, cx| {
-                    a.catalog.offset += SIZE;
-                    a.catalog.fetch(cx);
-                }));
+            if start > 1 {
+                page = page.child(self.page_chip(1, current, cx)).child(note("…"));
             }
-            body = body.child(paging);
+            for i in start..=finish {
+                page = page.child(self.page_chip(i, current, cx));
+            }
+            if finish < pages {
+                page = page
+                    .child(note("…"))
+                    .child(self.page_chip(pages, current, cx));
+            }
+            if current < pages {
+                page = page.child(self.chip(
+                    "page-next".into(),
+                    "›".into(),
+                    String::new(),
+                    false,
+                    cx,
+                    |a, _, cx| {
+                        a.catalog.offset += SIZE;
+                        a.catalog.fetch(cx)
+                    },
+                ));
+            }
+            body = body
+                .child(div().pt_5().child(page))
+                .child(div().flex().justify_center().child(note(format!(
+                    "{}–{} из {}",
+                    self.offset + 1,
+                    (self.offset + SIZE).min(total),
+                    total
+                ))));
         }
         body
+    }
+    fn genre_chip(&self, genre: String, count: String, cx: &Context<AnimeView>) -> AnyElement {
+        let active = self.genres.contains(&genre);
+        self.chip(
+            format!("genre-{genre}"),
+            genre.clone(),
+            count,
+            active,
+            cx,
+            move |a, _, cx| {
+                let c = &mut a.catalog;
+                if c.genres.contains(&genre) {
+                    c.genres.retain(|v| v != &genre)
+                } else {
+                    c.genres.push(genre.clone())
+                };
+                c.offset = 0;
+                c.fetch(cx);
+            },
+        )
+    }
+    fn page_chip(&self, i: usize, current: usize, cx: &Context<AnimeView>) -> AnyElement {
+        self.chip(
+            format!("page-{i}"),
+            i.to_string(),
+            String::new(),
+            i == current,
+            cx,
+            move |a, _, cx| {
+                a.catalog.offset = (i - 1) * SIZE;
+                a.catalog.fetch(cx)
+            },
+        )
     }
     fn detail_view(&self, t: &Value, cx: &Context<AnimeView>) -> Div {
         let title = t.clone();
@@ -1275,7 +1835,7 @@ impl Catalog {
             .get(self.library_filter)
             .is_some_and(|(key, _)| record["status"] == *key)
     }
-    fn personal(&self, favorites: bool, cx: &Context<AnimeView>) -> Div {
+    fn personal(&self, favorites: bool, width: f32, cx: &Context<AnimeView>) -> Div {
         let records = list(&self.profile_data["records"]);
         let total = records
             .iter()
@@ -1325,7 +1885,7 @@ impl Catalog {
         body = body.child(if items.is_empty() {
             note("Пока ничего нет")
         } else {
-            self.grid(&items, cx)
+            self.grid(&items, width, cx)
         });
         if total > SIZE || self.library_offset > 0 {
             let mut paging = div().flex().items_center().gap_2().child(note(format!(
@@ -1761,41 +2321,35 @@ impl Catalog {
         }
         body
     }
-    pub fn render(&self, page: Page, cx: &mut Context<AnimeView>) -> Div {
+    pub fn render(&self, page: Page, viewport: f32, cx: &mut Context<AnimeView>) -> Div {
+        let width = (viewport * 0.94).min(1550.).max(200.);
         let content = match page {
             Page::Catalog => {
                 if let Some(t) = self.selected.as_ref() {
                     self.detail_view(t, cx)
                 } else {
-                    self.catalog_view(cx)
+                    self.catalog_view(viewport, width, cx)
                 }
             }
             Page::Favorites => {
                 if let Some(t) = self.selected.as_ref() {
                     self.detail_view(t, cx)
                 } else {
-                    self.personal(true, cx)
+                    self.personal(true, width, cx)
                 }
             }
             Page::History => {
                 if let Some(t) = self.selected.as_ref() {
                     self.detail_view(t, cx)
                 } else {
-                    self.personal(false, cx)
+                    self.personal(false, width, cx)
                 }
             }
             Page::Account => self.account(cx),
             Page::Settings => self.settings(cx),
             _ => div(),
         };
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(BG))
-            .gap_4()
-            .px_6()
-            .py_4();
+        let mut body = div().flex().flex_col().size_full().bg(rgb(BG)).gap_4();
         if let Some(err) = self.error.as_ref() {
             body = body.child(note(err.clone()));
         }
@@ -1805,8 +2359,9 @@ impl Catalog {
                 .flex()
                 .flex_col()
                 .size_full()
+                .items_center()
                 .overflow_y_scroll()
-                .child(content),
+                .child(content.w(px(width)).pb_8()),
         )
     }
 }
