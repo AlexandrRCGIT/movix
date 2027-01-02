@@ -116,6 +116,86 @@ macro_rules! decoder {
 decoder!(Audio);
 decoder!(Video);
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DecodeMode {
+    Auto,
+    Software,
+    Hardware,
+}
+
+#[cfg(windows)]
+unsafe extern "C" fn choose_d3d11(
+    ctx: *mut ffi::AVCodecContext,
+    mut fmt: *const ffi::AVPixelFormat,
+) -> ffi::AVPixelFormat {
+    let formats = fmt;
+    // The list is an FFmpeg-owned array terminated by AV_PIX_FMT_NONE.
+    while unsafe { *fmt } != ffi::AVPixelFormat::AV_PIX_FMT_NONE {
+        if unsafe { *fmt } == ffi::AVPixelFormat::AV_PIX_FMT_D3D11 {
+            return unsafe { *fmt };
+        }
+        fmt = unsafe { fmt.add(1) };
+    }
+    // FFmpeg asks again without a failed format if hardware init fails.
+    unsafe { ffi::avcodec_default_get_format(ctx, formats) }
+}
+
+#[cfg(windows)]
+fn d3d11_decoder(params: codec::Parameters) -> Result<codec::decoder::Video> {
+    let c = codec::decoder::find(params.id()).ok_or("Missing video decoder")?;
+    unsafe {
+        let ty = ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA;
+        let mut i = 0;
+        loop {
+            let config = ffi::avcodec_get_hw_config(c.as_ptr(), i);
+            if config.is_null() {
+                return Err("Decoder does not support D3D11VA".into());
+            }
+            if (*config).device_type == ty
+                && (*config).pix_fmt == ffi::AVPixelFormat::AV_PIX_FMT_D3D11
+                && ((*config).methods & (ffi::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32)) != 0
+            {
+                break;
+            }
+            i += 1;
+        }
+        let mut d = codec::context::Context::from_parameters(params)
+            .map_err(error)?
+            .decoder();
+        let mut device = std::ptr::null_mut();
+        let code =
+            ffi::av_hwdevice_ctx_create(&mut device, ty, std::ptr::null(), std::ptr::null_mut(), 0);
+        if code < 0 {
+            return Err(error(code.into()));
+        }
+        // Ownership of device reference transfers to the codec. The codec also
+        // releases it on avcodec_open2 failure when the Rust wrapper is dropped.
+        (*d.as_mut_ptr()).hw_device_ctx = device;
+        (*d.as_mut_ptr()).get_format = Some(choose_d3d11);
+        d.open_as(c).and_then(|o| o.video()).map_err(error)
+    }
+}
+
+fn open_video(params: codec::Parameters, mode: DecodeMode) -> Result<codec::decoder::Video> {
+    #[cfg(windows)]
+    if mode != DecodeMode::Software {
+        match d3d11_decoder(params.clone()) {
+            Ok(v) => return Ok(v),
+            Err(e) if mode == DecodeMode::Hardware => return Err(e),
+            Err(_) => (),
+        }
+    }
+    #[cfg(not(windows))]
+    if mode == DecodeMode::Hardware {
+        return Err("D3D11VA is Windows-only".into());
+    }
+    codec::context::Context::from_parameters(params)
+        .map_err(error)?
+        .decoder()
+        .video()
+        .map_err(error)
+}
+
 struct TimeBase {
     unit: f64,
     start: f64,
@@ -168,7 +248,17 @@ impl AsRef<[u8]> for Pixels {
     }
 }
 
-pub struct Bgra(TimeBase, Option<software::scaling::Context>);
+pub struct Bgra(
+    TimeBase,
+    Option<software::scaling::Context>,
+    DecodeMode,
+    usize,
+);
+impl Bgra {
+    pub fn hardware_frames(&self) -> usize {
+        self.3
+    }
+}
 impl Convert<frame::Video> for Bgra {
     type Output = Video;
     fn before(&self, f: &frame::Video, position: f64) -> bool {
@@ -183,6 +273,29 @@ impl Convert<frame::Video> for Bgra {
         if width == 0 || height == 0 || width > 4096 || height > 2160 {
             return Err("Unsupported frame size".into());
         }
+        // The current VideoSink contract takes CPU BGRA. Copy only frames
+        // which will actually be presented, not discarded seek preroll.
+        // This is hardware decoding with readback, not a zero-copy GPU path.
+        let f = if f.format() == format::Pixel::D3D11 {
+            let mut cpu = frame::Video::empty();
+            unsafe {
+                let code = ffi::av_hwframe_transfer_data(cpu.as_mut_ptr(), f.as_ptr(), 0);
+                if code < 0 {
+                    return Err(format!("D3D11 transfer: {}", error(code.into())));
+                }
+                let code = ffi::av_frame_copy_props(cpu.as_mut_ptr(), f.as_ptr());
+                if code < 0 {
+                    return Err(error(code.into()));
+                }
+            }
+            self.3 += 1;
+            cpu
+        } else {
+            if self.2 == DecodeMode::Hardware {
+                return Err("D3D11VA fell back to software".into());
+            }
+            f
+        };
         if self.1.as_ref().is_none_or(|c| {
             let i = c.input();
             (i.format, i.width, i.height) != (f.format(), width, height)
@@ -215,6 +328,19 @@ impl Convert<frame::Video> for Bgra {
 pub type Reader = Pipeline<Input, codec::decoder::Audio, codec::decoder::Video, Stereo, Bgra>;
 
 pub fn open(url: &str, cancel: Arc<AtomicBool>) -> Result<Reader> {
+    let mode = match std::env::var("MOVEX_HWDEC").as_deref() {
+        Ok("software") | Ok("cpu") => DecodeMode::Software,
+        Ok("d3d11va") => DecodeMode::Hardware,
+        _ => DecodeMode::Auto,
+    };
+    open_with_decode_mode(url, cancel, mode)
+}
+
+pub fn open_with_decode_mode(
+    url: &str,
+    cancel: Arc<AtomicBool>,
+    mode: DecodeMode,
+) -> Result<Reader> {
     av::init().map_err(error)?;
     let ctx = input(url, &cancel)?;
     // AVFormatContext owns the start timestamp for the common A/V timeline.
@@ -226,20 +352,24 @@ pub fn open(url: &str, cancel: Arc<AtomicBool>) -> Result<Reader> {
     };
     let track = |kind| {
         let stream = ctx.streams().best(kind).ok_or("Missing track")?;
-        let decoder = codec::context::Context::from_parameters(stream.parameters())
-            .map_err(error)?
-            .decoder();
+        let params = stream.parameters().clone();
         Ok::<_, String>((
             stream.index(),
             TimeBase {
                 unit: stream.time_base().into(),
                 start: start as f64 / 1e6,
             },
-            decoder,
+            params,
         ))
     };
     let (a, at, audio) = track(Type::Audio)?;
     let (v, vt, video) = track(Type::Video)?;
+    let audio = codec::context::Context::from_parameters(audio)
+        .map_err(error)?
+        .decoder()
+        .audio()
+        .map_err(error)?;
+    let video = open_video(video, mode)?;
     Ok(Pipeline {
         demux: Input {
             ctx,
@@ -248,10 +378,10 @@ pub fn open(url: &str, cancel: Arc<AtomicBool>) -> Result<Reader> {
             audio: a,
             video: v,
         },
-        audio: audio.audio().map_err(error)?,
-        video: video.video().map_err(error)?,
+        audio,
+        video,
         resample: Stereo(at, None),
-        scale: Bgra(vt, None),
+        scale: Bgra(vt, None, mode, 0),
     })
 }
 

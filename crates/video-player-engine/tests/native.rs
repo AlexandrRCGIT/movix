@@ -66,8 +66,15 @@ fn native_controls() {
         wait(|s| s.position > 0.3);
         player.pause(true);
         let at = wait(|s| s.paused).position;
-        thread::sleep(Duration::from_millis(300));
-        assert_eq!(wait(|s| s.paused).position, at);
+        let pause_end = Instant::now() + Duration::from_millis(300);
+        while let Ok(s) = rx.recv_timeout(pause_end.saturating_duration_since(Instant::now())) {
+            assert!(s.error.is_none(), "{s:?}");
+            assert!(s.paused);
+            assert_eq!(s.position, at);
+            if Instant::now() >= pause_end {
+                break;
+            }
+        }
         player.seek(8.);
         wait(|s| s.ready && s.paused && s.position == 8.);
         player.seek(1.);

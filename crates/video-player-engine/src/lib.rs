@@ -50,6 +50,11 @@ pub trait VideoSink {
     fn needs_redraw(&self) -> bool {
         false
     }
+    /// None when the host explicitly calls Player::redraw on surface invalidation.
+    /// Existing sinks may poll their surface dimensions while paused.
+    fn idle_poll_interval(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_millis(100))
+    }
     fn present(&mut self, frame: &Video, cover: bool) -> Result<()>;
 }
 
@@ -274,5 +279,7 @@ pub mod ffmpeg;
 
 mod playback;
 pub use playback::{AudioFeed, Player, Status};
+pub mod mailbox;
+pub use mailbox::{DisplayFrame, FrameMailbox, MailboxSink};
 #[cfg(all(windows, feature = "windows-output"))]
 pub mod windows;
