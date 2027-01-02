@@ -161,8 +161,12 @@ struct Episode {
     season: String,
     path: Option<String>,
     title: String,
+    name: String,
+    voice: String,
+    preview: String,
+    duration: f64,
 }
-fn episodes(details: &Value) -> Vec<Episode> {
+fn episodes(details: &Value, server: &str) -> Vec<Episode> {
     let mut result = Vec::new();
     for src in list(&details["sources"])
         .iter()
@@ -205,6 +209,20 @@ fn episodes(details: &Value) -> Vec<Episode> {
                     season: sl.clone(),
                     path,
                     title: format!("{p} · {voice} · {sl}/{label} {}", s(&ep["title"])),
+                    name: s(&ep["title"]).into(),
+                    voice: voice.to_owned(),
+                    preview: ep["preview"]
+                        .as_str()
+                        .or_else(|| ep["screenshots"][0].as_str())
+                        .filter(|id| {
+                            !id.is_empty()
+                                && id
+                                    .bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                        })
+                        .map(|id| format!("{server}/api/v1/media/{id}/480"))
+                        .unwrap_or_default(),
+                    duration: ep["duration"].as_f64().unwrap_or_default(),
                 });
             }
         }
@@ -223,6 +241,10 @@ fn episodes(details: &Value) -> Vec<Episode> {
                 season: "1".into(),
                 path: Some(film.into()),
                 title: format!("{p} · {voice} · Фильм"),
+                name: String::new(),
+                voice: voice.to_owned(),
+                preview: String::new(),
+                duration: 0.,
             });
         }
     }
@@ -293,6 +315,7 @@ pub struct Catalog {
     password_focus: FocusHandle,
     username: String,
     password: String,
+    password_revealed: bool,
     register: bool,
     account_queue: VecDeque<(String, Action)>,
     query: String,
@@ -312,6 +335,15 @@ pub struct Catalog {
     show_sort: bool,
     library_filter: usize,
     library_offset: usize,
+    library_queries: [String; 2],
+    detail_track: usize,
+    detail_offset: usize,
+    episode_query: String,
+    episode_focus: FocusHandle,
+    detail_menu: Option<&'static str>,
+    detail_tracks: Vec<Vec<Episode>>,
+    resume_requested: bool,
+    history_remove: Option<String>,
     feature: usize,
     revision: u64,
     detail_revision: u64,
@@ -365,6 +397,7 @@ impl Catalog {
             password_focus: cx.focus_handle(),
             username: String::new(),
             password: String::new(),
+            password_revealed: false,
             register: false,
             account_queue: VecDeque::new(),
             images: HashMap::new(),
@@ -390,6 +423,15 @@ impl Catalog {
             show_sort: false,
             library_filter: 0,
             library_offset: 0,
+            library_queries: [String::new(), String::new()],
+            detail_track: 0,
+            detail_offset: 0,
+            episode_query: String::new(),
+            episode_focus: cx.focus_handle(),
+            detail_menu: None,
+            detail_tracks: Vec::new(),
+            resume_requested: false,
+            history_remove: None,
             feature: 0,
             revision: 0,
             detail_revision: 0,
@@ -488,10 +530,13 @@ impl Catalog {
     pub fn show_page(&mut self, page: Page, cx: &mut Context<AnimeView>) {
         if self.art_page != page {
             self.library_offset = 0;
+            self.detail_menu = None;
+            self.history_remove = None;
         }
         self.art_page = page;
         self.art_suspended = page == Page::Player;
         if page != Page::Account {
+            self.password_revealed = false;
             self.password.clear();
         }
         self.fetch_art(cx);
@@ -523,6 +568,7 @@ impl Catalog {
                             urls.push(url.to_owned());
                         }
                     }
+                    urls.extend(self.visible_episodes().into_iter().map(|ep| ep.preview));
                 }
                 Page::Catalog => {
                     urls.extend(
@@ -539,9 +585,8 @@ impl Catalog {
                 Page::Favorites | Page::History => {
                     let favorites = self.art_page == Page::Favorites;
                     urls.extend(
-                        list(&self.profile_data["records"])
-                            .iter()
-                            .filter(|r| self.library_match(r, favorites))
+                        self.library_records(favorites)
+                            .into_iter()
                             .skip(self.library_offset)
                             .take(SIZE)
                             .filter_map(|r| {
@@ -727,6 +772,12 @@ impl Catalog {
         self.streams.clear();
         self.resolving = false;
         self.selected_episode = None;
+        self.detail_track = 0;
+        self.detail_offset = 0;
+        self.episode_query.clear();
+        self.detail_menu = None;
+        self.detail_tracks.clear();
+        self.resume_requested = false;
     }
     fn open(&mut self, title: Value, cx: &mut Context<AnimeView>) {
         self.reset_detail();
@@ -751,7 +802,34 @@ impl Catalog {
                     return;
                 }
                 match result {
-                    Ok(data) => cat.detail = data,
+                    Ok(data) => {
+                        cat.detail = data;
+                        cat.detail_tracks = cat.make_tracks();
+                        if cat.resume_requested {
+                            cat.resume_requested = false;
+                            if let Some(title) = cat.selected.as_ref() {
+                                let p = &cat.record(s(&title["id"]))["progress"];
+                                let found =
+                                    cat.detail_tracks.iter().enumerate().find_map(|(i, track)| {
+                                        track
+                                            .iter()
+                                            .find(|e| {
+                                                p["provider"] == e.provider
+                                                    && n(&p["release_id"]) == e.release
+                                                    && n(&p["episode"]) == e.label
+                                                    && n(&p["season"]) == e.season
+                                            })
+                                            .cloned()
+                                            .map(|e| (i, e))
+                                    });
+                                if let Some((i, episode)) = found {
+                                    cat.detail_track = i;
+                                    cat.select_episode(episode, cx);
+                                }
+                            }
+                        }
+                        cat.fetch_art(cx);
+                    }
                     Err(e) => cat.error = Some(e),
                 }
                 cx.notify();
@@ -797,6 +875,19 @@ impl Catalog {
         self.selected.is_some()
     }
     pub fn search(&self, cx: &Context<AnimeView>) -> AnyElement {
+        let collection = match self.art_page {
+            Page::Favorites => Some(0),
+            Page::History => Some(1),
+            _ => None,
+        };
+        let query = collection
+            .map(|i| self.library_queries[i].as_str())
+            .unwrap_or(self.query.as_str());
+        let placeholder = match collection {
+            Some(0) => "В избранном",
+            Some(1) => "В истории",
+            _ => "Поиск по названию…",
+        };
         div()
             .id("catalog-search")
             .track_focus(&self.focus)
@@ -815,40 +906,61 @@ impl Catalog {
                     .min_w_0()
                     .truncate()
                     .text_size(px(14.))
-                    .text_color(rgb(if self.query.is_empty() {
-                        MUTED
+                    .text_color(rgb(if query.is_empty() { MUTED } else { 0xf6f6f8 }))
+                    .child(if query.is_empty() {
+                        placeholder.to_owned()
                     } else {
-                        0xf6f6f8
-                    }))
-                    .child(if self.query.is_empty() {
-                        "Поиск по названию…".into()
-                    } else {
-                        self.query.clone()
+                        query.to_owned()
                     }),
             )
-            .child(
+            .children(collection.is_none().then(|| {
                 div()
                     .bg(rgb(0x29292c))
                     .rounded_md()
                     .px_1()
                     .text_size(px(11.))
                     .text_color(rgb(MUTED))
-                    .child("↵"),
-            )
+                    .child("↵")
+            }))
             .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.catalog.focus.focus(w, cx)))
             .on_key_down(cx.listener(|a, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                let collection = match a.page {
+                    Page::Favorites => Some(0),
+                    Page::History => Some(1),
+                    _ => None,
+                };
                 if key.key == "enter" {
                     a.catalog.reset_detail();
-                    a.navigate(Page::Catalog, window, cx);
-                    a.catalog.offset = 0;
-                    a.catalog.fetch(cx);
-                } else if key.key == "backspace" {
-                    a.catalog.query.pop();
-                } else if let Some(ch) = key.key_char.as_ref() {
-                    if !ch.chars().any(char::is_control) && a.catalog.query.len() < 256 {
-                        a.catalog.query.push_str(ch);
+                    if collection.is_some() {
+                        a.catalog.library_offset = 0;
+                        a.catalog.fetch_art(cx);
+                        cx.notify();
+                    } else {
+                        a.navigate(Page::Catalog, window, cx);
+                        a.catalog.offset = 0;
+                        a.catalog.fetch(cx);
                     }
+                    return;
+                }
+                let query = if let Some(i) = collection {
+                    &mut a.catalog.library_queries[i]
+                } else {
+                    &mut a.catalog.query
+                };
+                let mut changed = false;
+                if key.key == "backspace" {
+                    changed = query.pop().is_some();
+                } else if let Some(ch) = key.key_char.as_ref() {
+                    if !ch.chars().any(char::is_control) && query.len() < 256 {
+                        query.push_str(ch);
+                        changed = true;
+                    }
+                }
+                if collection.is_some() && changed {
+                    a.catalog.library_offset = 0;
+                    a.catalog.reset_detail();
+                    a.catalog.fetch_art(cx);
                 }
                 cx.notify();
             }))
@@ -1709,96 +1821,562 @@ impl Catalog {
             },
         )
     }
-    fn detail_view(&self, t: &Value, cx: &Context<AnimeView>) -> Div {
-        let title = t.clone();
-        let mut body = div()
+    fn make_tracks(&self) -> Vec<Vec<Episode>> {
+        let mut tracks: Vec<Vec<Episode>> = Vec::new();
+        for e in episodes(&self.detail, &self.server) {
+            if let Some(track) = tracks.last_mut().filter(|t| {
+                t.first().is_some_and(|first| {
+                    first.provider == e.provider
+                        && first.release == e.release
+                        && first.season == e.season
+                })
+            }) {
+                track.push(e);
+            } else {
+                tracks.push(vec![e]);
+            }
+        }
+        tracks
+    }
+    fn active_episodes(&self) -> &[Episode] {
+        self.detail_tracks
+            .get(self.detail_track)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+    fn episode_matches(&self, e: &Episode) -> bool {
+        let q = self.episode_query.trim().to_lowercase();
+        q.is_empty() || e.label.to_lowercase().contains(&q) || e.name.to_lowercase().contains(&q)
+    }
+    fn visible_episodes(&self) -> Vec<Episode> {
+        self.active_episodes()
+            .iter()
+            .filter(|e| self.episode_matches(e))
+            .skip(self.detail_offset)
+            .take(SIZE)
+            .cloned()
+            .collect()
+    }
+    fn change_track(&mut self, track: usize, cx: &mut Context<AnimeView>) {
+        self.detail_track = track;
+        self.detail_offset = 0;
+        self.detail_menu = None;
+        self.detail_revision += 1;
+        self.streams.clear();
+        self.resolving = false;
+        self.selected_episode = None;
+        self.fetch_art(cx);
+        cx.notify();
+    }
+    fn detail_menu_button(
+        &self,
+        id: &'static str,
+        label: String,
+        cx: &Context<AnimeView>,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .h(px(34.))
+            .rounded(px(11.))
+            .border_1()
+            .border_color(rgb(0x303034))
+            .bg(rgb(0x19191d))
             .flex()
-            .flex_col()
-            .gap_4()
-            .child(action(
-                "detail-back",
-                "← Назад",
-                false,
-                cx,
-                |a, _, cx| {
-                    a.catalog.reset_detail();
-                    a.catalog.fetch_art(cx);
-                    cx.notify();
-                },
-            ))
-            .child(
+            .items_center()
+            .gap_3()
+            .px_3()
+            .text_size(px(14.))
+            .cursor_pointer()
+            .child(label)
+            .child(div().text_color(rgb(MUTED)).child("▾"))
+            .on_click(cx.listener(move |a, _, _, cx| {
+                a.catalog.detail_menu = if a.catalog.detail_menu == Some(id) {
+                    None
+                } else {
+                    Some(id)
+                };
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+    fn detail_view(&self, t: &Value, viewport: f32, cx: &Context<AnimeView>) -> Div {
+        let width = (viewport.min(1280.) - 2. * (viewport * 0.04).round()).max(180.);
+        let inset = (viewport * 0.04).round().min(64.);
+        let poster_w = 208_f32.min(width * 0.36);
+        let poster_h = (poster_w / 0.705).round();
+        let backdrop_h = (viewport * 0.40).clamp(420., 590.);
+        let record = self.record(s(&t["id"]));
+        let saved = record["favorite"] == true;
+        let tracks = &self.detail_tracks;
+        let current = tracks.get(self.detail_track);
+        let all = current.map(Vec::as_slice).unwrap_or_default();
+        let mut root = div().relative().flex().flex_col().w_full().bg(rgb(BG));
+        if let Some(art) = self
+            .images
+            .get(s(&t["backdrop"]))
+            .or_else(|| self.images.get(s(&t["poster_url"])))
+        {
+            root = root.child(
                 div()
-                    .flex()
-                    .gap_4()
-                    .child(self.art(s(&t["poster_url"]), 174., 244.))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(backdrop_h))
+                    .overflow_hidden()
+                    .child(img(art.clone()).size_full().object_fit(ObjectFit::Cover))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .flex_1()
-                            .child(header(name(t)))
-                            .child(note(format!(
-                                "{} · {} сер.",
-                                n(&t["year"]),
-                                n(&t["episodes_count"])
-                            )))
-                            .child(s(&self.detail["synopsis"]).to_owned())
-                            .child(action(
-                                "detail-bookmark",
-                                "Избранное",
-                                self.record(s(&t["id"]))["favorite"] == true,
-                                cx,
-                                move |a, _, cx| a.catalog.bookmark(&title, cx),
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .bg(linear_gradient(
+                                90.,
+                                linear_color_stop(rgba(0x111113ed), 0.),
+                                linear_color_stop(rgba(0x11111345), 1.),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(rgba(0x11111300), 0.25),
+                                linear_color_stop(rgba(0x111113ff), 1.),
                             )),
                     ),
             );
-        let status = s(&self.record(s(&t["id"]))["status"]);
-        body = body.child(
-            div().flex().flex_wrap().gap_2().children(WATCH_STATUSES.iter().enumerate().map(|(i,(key,label))| {
-                let key = *key;
-                let title = t.clone();
-                action(format!("watch-status-{i}"),*label,status == key,cx,move |a,_,cx| {
-                    let id = s(&title["id"]).to_owned();
-                    if !id.is_empty() {
-                        a.catalog.profile(Action::Change { id, patch: json!({"status": (!key.is_empty()).then_some(key), "summary": compact(&title)}) },cx);
-                    }
-                })
-            }))
+        }
+        let mut poster = div()
+            .w(px(poster_w))
+            .h(px(poster_h))
+            .rounded(px(15.))
+            .overflow_hidden()
+            .bg(rgb(0x25252b));
+        if let Some(art) = self
+            .images
+            .get(s(&t["poster_url"]))
+            .or_else(|| self.images.get(s(&t["backdrop"])))
+        {
+            poster = poster.child(img(art.clone()).size_full().object_fit(ObjectFit::Cover));
+        }
+        let mut info = div().flex().flex_col().gap_3().flex_1().min_w_0().child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .text_size(px((viewport * 0.03).clamp(28., 46.)))
+                .line_height(px((viewport * 0.033).clamp(31., 50.)))
+                .child(name(t)),
         );
-        if self.detail.is_null() {
-            body = body.child(note("Загрузка карточки…"));
+        let alternate = s(&t["title_en"]);
+        if !alternate.is_empty() && alternate != name(t) {
+            info = info.child(
+                div()
+                    .text_size(px(16.))
+                    .text_color(rgb(MUTED))
+                    .child(alternate.to_owned()),
+            );
         }
-        let eps = episodes(&self.detail);
-        if !self.detail.is_null() && eps.is_empty() {
-            body = body.child(note("Прямые источники не найдены."));
-        }
-        body =
-            body.child(header("Серии и озвучки"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(eps.iter().enumerate().map(|(i, e)| {
-                            let episode = e.clone();
-                            action(
-                                format!("episode-{i}"),
-                                e.title.clone(),
-                                false,
-                                cx,
-                                move |a, _, cx| a.catalog.select_episode(episode.clone(), cx),
-                            )
-                        })),
-                );
-        if self.resolving {
-            body = body.child(note("Получаем варианты качества…"));
-        }
-        if !self.streams.is_empty() {
-            body = body.child(
+        let mut ratings = div().flex().flex_wrap().gap_2();
+        for rating in list(&t["ratings"]) {
+            let Some(score) = rating["score"]
+                .as_f64()
+                .or_else(|| s(&rating["score"]).parse().ok())
+                .filter(|score| *score > 0.)
+            else {
+                continue;
+            };
+            let source = match s(&rating["source"]) {
+                "imdb" => "IMDb",
+                "kinopoisk" => "Кинопоиск",
+                "shikimori" => "Shikimori",
+                "mydramalist" => "MyDramaList",
+                v => v,
+            };
+            ratings = ratings.child(
                 div()
                     .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(9.))
+                    .bg(rgba(0x00000099))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .text_color(rgb(0xffcd56))
+                            .child("★"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(score.to_string()),
+                    )
+                    .child(div().text_size(px(13.)).child(source.to_owned())),
+            );
+        }
+        if !list(&t["ratings"]).is_empty() {
+            info = info.child(ratings);
+        }
+        let mut tags = div().flex().flex_wrap().gap_2();
+        let year = n(&t["year"]);
+        if !year.is_empty() {
+            tags = tags.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(8.))
+                    .text_size(px(12.))
+                    .bg(rgb(PANEL))
+                    .child(year),
+            );
+        }
+        for genre in list(&t["genres"]).iter().filter_map(Value::as_str) {
+            tags = tags.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(8.))
+                    .text_size(px(12.))
+                    .text_color(rgb(0x9ed0ff))
+                    .bg(rgba(0xffffff11))
+                    .child(genre.to_owned()),
+            );
+        }
+        info = info.child(tags);
+        let meta = [
+            s(&self.detail["age"]["label"]),
+            s(&self.detail["status"]),
+            s(&self.detail["format"]),
+        ]
+        .into_iter()
+        .chain(
+            list(&self.detail["studios"])
+                .iter()
+                .filter_map(Value::as_str),
+        )
+        .chain(
+            list(&self.detail["countries"])
+                .iter()
+                .filter_map(Value::as_str),
+        )
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        if !meta.is_empty() {
+            info = info.child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(meta));
+        }
+        let desc = self.detail["synopsis"]
+            .as_str()
+            .or_else(|| t["synopsis"].as_str())
+            .unwrap_or_default();
+        if !desc.is_empty() {
+            info = info.child(
+                div()
+                    .max_w(px(672.))
+                    .text_size(px(14.))
+                    .line_height(px(21.7))
+                    .text_color(rgb(0xd4d4d8))
+                    .child(desc.to_owned()),
+            );
+        }
+        let status = s(&record["status"]);
+        let status_label = WATCH_STATUSES
+            .iter()
+            .find(|(key, _)| *key == status)
+            .map(|(_, label)| *label)
+            .unwrap_or("Без статуса");
+        let mut controls = div().flex().flex_wrap().items_center().gap_3();
+        if let Some(ep) = all
+            .iter()
+            .find(|e| self.resume_at(t, e) > 0.)
+            .or_else(|| all.first())
+        {
+            let resume = self.resume_at(t, ep) > 0.;
+            let episode = ep.clone();
+            controls = controls.child(
+                div()
+                    .id("detail-play")
+                    .h(px(36.))
+                    .rounded_full()
+                    .bg(rgb(0xffffff))
+                    .text_color(rgb(BG))
+                    .px_4()
+                    .flex()
+                    .items_center()
                     .gap_2()
+                    .text_size(px(14.))
+                    .cursor_pointer()
+                    .child("▶")
+                    .child(if resume {
+                        "Продолжить"
+                    } else {
+                        "Смотреть"
+                    })
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.catalog.select_episode(episode.clone(), cx)
+                    })),
+            );
+        }
+        let title = t.clone();
+        controls = controls
+            .child(self.detail_menu_button("watch-status", status_label.into(), cx))
+            .child(
+                div()
+                    .id("detail-bookmark")
+                    .h(px(36.))
+                    .rounded_full()
+                    .bg(rgb(if saved { 0x1b3654 } else { PANEL }))
+                    .text_color(rgb(if saved { 0x9ed0ff } else { 0xf6f6f8 }))
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .gap_2()
+                    .text_size(px(14.))
+                    .cursor_pointer()
+                    .child(if saved { "⚑" } else { "⚐" })
+                    .child(if saved {
+                        "Избранное"
+                    } else {
+                        "В избранное"
+                    })
+                    .on_click(cx.listener(move |a, _, _, cx| a.catalog.bookmark(&title, cx))),
+            );
+        info = info.child(controls);
+        if self.detail_menu == Some("watch-status") {
+            info=info.child(div().flex().flex_wrap().gap_2().p_2().rounded_lg().bg(rgb(0x19191d)).children(WATCH_STATUSES.iter().enumerate().map(|(i,(key,label))|{
+                let key=*key;let title=t.clone();
+                action(format!("watch-status-{i}"),*label,status==key,cx,move |a,_,cx|{
+                    let id=s(&title["id"]).to_owned();a.catalog.detail_menu=None;
+                    if !id.is_empty(){a.catalog.profile(Action::Change{id,patch:json!({"status":(!key.is_empty()).then_some(key),"summary":compact(&title)})},cx);}
+                    cx.notify();
+                })
+            })));
+        }
+        let mut body = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .w_full()
+            .px(px(inset))
+            .pt_8()
+            .child(
+                div()
+                    .id("detail-back")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(14.))
+                    .text_color(rgb(MUTED))
+                    .cursor_pointer()
+                    .child("←")
+                    .child("Назад")
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        a.catalog.reset_detail();
+                        a.catalog.fetch_art(cx);
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex().gap_6().items_start().child(poster).child(info));
+        if self.detail.is_null() {
+            body = body.child(note("Загрузка карточки…"));
+            return root.child(body);
+        }
+        let count = all.len();
+        let first = all.first();
+        let mut titlebar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(21.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Серии"),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(rgb(MUTED))
+                    .child(count.to_string()),
+            );
+        let mut providers: Vec<&str> = Vec::new();
+        for track in tracks {
+            if let Some(e) = track.first() {
+                if !providers.contains(&e.provider.as_str()) {
+                    providers.push(&e.provider);
+                }
+            }
+        }
+        for provider in providers {
+            let active = first.is_some_and(|e| e.provider == provider);
+            let name = if provider == "kodik" {
+                "Kodik"
+            } else {
+                "AniLibria"
+            };
+            let index = tracks
+                .iter()
+                .position(|t| t.first().is_some_and(|e| e.provider == provider))
+                .unwrap_or(0);
+            titlebar = titlebar.child(
+                div()
+                    .id(format!("provider-{name}"))
+                    .text_size(px(14.))
+                    .pb_1()
+                    .border_b_2()
+                    .border_color(if active {
+                        rgba(0xf6f6f8ff)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .text_color(rgb(if active { 0xf6f6f8 } else { MUTED }))
+                    .cursor_pointer()
+                    .child(name)
+                    .on_click(cx.listener(move |a, _, _, cx| a.catalog.change_track(index, cx))),
+            );
+        }
+        titlebar = titlebar.child(div().flex_1());
+        if let Some(ep) = first {
+            let voice = if ep.voice.is_empty() {
+                if ep.provider == "kodik" {
+                    "Kodik"
+                } else {
+                    "AniLibria"
+                }
+            } else {
+                ep.voice.as_str()
+            };
+            titlebar = titlebar.child(self.detail_menu_button("release", voice.to_owned(), cx));
+            if tracks
+                .iter()
+                .filter(|t| {
+                    t.first()
+                        .is_some_and(|e| e.provider == ep.provider && e.release == ep.release)
+                })
+                .count()
+                > 1
+            {
+                titlebar = titlebar.child(self.detail_menu_button(
+                    "season",
+                    format!("Сезон {}", ep.season),
+                    cx,
+                ));
+            }
+            titlebar = titlebar.child(
+                div()
+                    .id("episode-search")
+                    .track_focus(&self.episode_focus)
+                    .w(px(225.))
+                    .h(px(34.))
+                    .rounded(px(11.))
+                    .border_1()
+                    .border_color(rgb(0x303034))
+                    .bg(rgb(0x19191d))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.))
+                            .text_color(rgb(if self.episode_query.is_empty() {
+                                MUTED
+                            } else {
+                                0xf6f6f8
+                            }))
+                            .child(if self.episode_query.is_empty() {
+                                "Номер или название серии".into()
+                            } else {
+                                self.episode_query.clone()
+                            }),
+                    )
+                    .on_click(cx.listener(|a, _, w, cx| a.catalog.episode_focus.focus(w, cx)))
+                    .on_key_down(cx.listener(|a, event: &KeyDownEvent, _, cx| {
+                        let key = &event.keystroke;
+                        if key.key == "enter" {
+                            if let Some(ep) = a.catalog.visible_episodes().into_iter().next() {
+                                a.catalog.select_episode(ep, cx);
+                            }
+                            return;
+                        }
+                        if key.key == "backspace" {
+                            a.catalog.episode_query.pop();
+                        } else if let Some(ch) = key.key_char.as_ref() {
+                            if !ch.chars().any(char::is_control)
+                                && a.catalog.episode_query.len() < 128
+                            {
+                                a.catalog.episode_query.push_str(ch);
+                            }
+                        }
+                        a.catalog.detail_offset = 0;
+                        a.catalog.fetch_art(cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut episodes_body = div().flex().flex_col().gap_4().pt_4().child(titlebar);
+        if matches!(self.detail_menu, Some("release" | "season")) {
+            let mut options = div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .p_3()
+                .rounded_lg()
+                .bg(rgb(0x19191d));
+            for (i, track) in tracks.iter().enumerate() {
+                let Some(e) = track.first() else { continue };
+                if let Some(current) = first {
+                    if e.provider != current.provider
+                        || (self.detail_menu == Some("season") && e.release != current.release)
+                    {
+                        continue;
+                    }
+                }
+                let label = if self.detail_menu == Some("season") {
+                    format!("Сезон {}", e.season)
+                } else {
+                    format!(
+                        "{} · Сезон {}",
+                        if e.voice.is_empty() {
+                            e.provider.as_str()
+                        } else {
+                            e.voice.as_str()
+                        },
+                        e.season
+                    )
+                };
+                options = options.child(action(
+                    format!("track-{i}"),
+                    label,
+                    self.detail_track == i,
+                    cx,
+                    move |a, _, cx| a.catalog.change_track(i, cx),
+                ));
+            }
+            episodes_body = episodes_body.child(options);
+        }
+        if self.resolving {
+            episodes_body = episodes_body.child(note("Получаем варианты качества…"));
+        }
+        if !self.streams.is_empty() {
+            episodes_body = episodes_body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(rgb(0x19191d))
+                    .child(note("Качество видео"))
                     .children(self.streams.iter().enumerate().map(|(i, (quality, url))| {
                         let url = url.clone();
                         let episode = self.selected_episode.clone();
@@ -1822,59 +2400,242 @@ impl Catalog {
                     })),
             );
         }
-        body
+        let matches = all.iter().filter(|e| self.episode_matches(e)).count();
+        let visible = self.visible_episodes();
+        if visible.is_empty() {
+            episodes_body = episodes_body.child(note(if count == 0 {
+                "Нет доступных прямых источников."
+            } else {
+                "Серии не найдены."
+            }));
+        }
+        let cols = if viewport >= 1280. {
+            4
+        } else if viewport >= 1024. {
+            3
+        } else if viewport >= 640. {
+            2
+        } else {
+            1
+        };
+        let card_w = ((width - 14. * (cols - 1) as f32) / cols as f32)
+            .floor()
+            .max(1.);
+        for (row, batch) in visible.chunks(cols).enumerate() {
+            episodes_body = episodes_body.child(div().flex().gap(px(14.)).children(
+                batch.iter().enumerate().map(|(i, e)| {
+                    let episode = e.clone();
+                    let mut card = div()
+                        .relative()
+                        .w(px(card_w))
+                        .h(px(card_w * 9. / 16.))
+                        .rounded(px(14.))
+                        .overflow_hidden()
+                        .bg(rgb(PANEL));
+                    if let Some(art) = self
+                        .images
+                        .get(&e.preview)
+                        .or_else(|| self.images.get(s(&t["backdrop"])))
+                        .or_else(|| self.images.get(s(&t["poster_url"])))
+                    {
+                        card =
+                            card.child(img(art.clone()).size_full().object_fit(ObjectFit::Cover));
+                    }
+                    card =
+                        card.child(div().absolute().top_0().left_0().size_full().bg(
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(rgba(0x00000000), 0.4),
+                                linear_color_stop(rgba(0x000000db), 1.),
+                            ),
+                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(10.))
+                                .left(px(12.))
+                                .right_2()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(0x9ed0ff))
+                                        .child(format!("Серия {}", e.label)),
+                                )
+                                .children((!e.name.is_empty()).then(|| {
+                                    div().truncate().text_size(px(12.)).child(e.name.clone())
+                                })),
+                        );
+                    if e.duration > 0. && e.duration.is_finite() {
+                        let secs = e.duration as u64;
+                        card = card.child(
+                            div()
+                                .absolute()
+                                .top_2()
+                                .right_2()
+                                .rounded_md()
+                                .px_1()
+                                .text_size(px(11.))
+                                .bg(rgba(0x000000b8))
+                                .child(format!("{}:{:02}", secs / 60, secs % 60)),
+                        );
+                    }
+                    let resume = self.resume_at(t, e);
+                    if resume > 0. && e.duration > 0. {
+                        card = card.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .w_full()
+                                .h(px(3.))
+                                .bg(rgba(0xffffff22))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(
+                                            (resume / e.duration).clamp(0., 1.) as f32
+                                        ))
+                                        .bg(rgb(0x70b7ff)),
+                                ),
+                        );
+                    }
+                    card.id(("episode-card", row * cols + i))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.catalog.select_episode(episode.clone(), cx)
+                        }))
+                }),
+            ));
+        }
+        if matches > SIZE || self.detail_offset > 0 {
+            let mut pager = div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(note(format!(
+                    "{}–{} из {}",
+                    self.detail_offset + 1,
+                    (self.detail_offset + SIZE).min(matches),
+                    matches
+                )));
+            if self.detail_offset > 0 {
+                pager = pager.child(action("episode-prev", "‹", false, cx, |a, _, cx| {
+                    a.catalog.detail_offset = a.catalog.detail_offset.saturating_sub(SIZE);
+                    a.catalog.fetch_art(cx);
+                    cx.notify()
+                }));
+            }
+            if self.detail_offset + SIZE < matches {
+                pager = pager.child(action("episode-next", "›", false, cx, |a, _, cx| {
+                    a.catalog.detail_offset += SIZE;
+                    a.catalog.fetch_art(cx);
+                    cx.notify()
+                }));
+            }
+            episodes_body = episodes_body.child(pager);
+        }
+        body = body.child(episodes_body);
+        root.child(body)
     }
     fn library_match(&self, record: &Value, favorites: bool) -> bool {
+        let included = if !favorites {
+            !record["progress"].is_null()
+        } else if self.library_filter == 0 {
+            record["favorite"] == true
+        } else {
+            WATCH_STATUSES
+                .get(self.library_filter)
+                .is_some_and(|(key, _)| record["status"] == *key)
+        };
+        if !included {
+            return false;
+        }
+        let q = self.library_queries[if favorites { 0 } else { 1 }]
+            .trim()
+            .to_lowercase();
+        q.is_empty()
+            || ["title_ru", "title_en", "title_orig"]
+                .iter()
+                .any(|key| s(&record["summary"][*key]).to_lowercase().contains(&q))
+    }
+    fn library_records(&self, favorites: bool) -> Vec<&Value> {
+        let mut records: Vec<_> = list(&self.profile_data["records"])
+            .iter()
+            .filter(|r| self.library_match(r, favorites))
+            .collect();
         if !favorites {
-            return !record["progress"].is_null();
+            records.sort_by_key(|r| {
+                std::cmp::Reverse(r["progress"]["updated_at"].as_u64().unwrap_or_default())
+            });
         }
-        if self.library_filter == 0 {
-            return record["favorite"] == true;
-        }
-        WATCH_STATUSES
-            .get(self.library_filter)
-            .is_some_and(|(key, _)| record["status"] == *key)
+        records
     }
     fn personal(&self, favorites: bool, width: f32, cx: &Context<AnimeView>) -> Div {
-        let records = list(&self.profile_data["records"]);
-        let total = records
-            .iter()
-            .filter(|r| self.library_match(r, favorites))
-            .count();
-        let items: Vec<_> = records
-            .iter()
-            .filter(|r| self.library_match(r, favorites))
-            .skip(self.library_offset)
-            .take(SIZE)
-            .map(|r| {
-                let id = s(&r["title_id"]);
-                let mut t = self
-                    .saved
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_else(|| r["summary"].clone());
-                if t["id"].is_null() {
-                    t["id"] = Value::String(id.to_owned());
-                }
-                t
-            })
-            .collect();
-        let mut body = div().flex().flex_col().gap_4().child(header(if favorites {
-            "Избранное и списки"
+        let records = self.library_records(favorites);
+        let total = records.len();
+        let title_name = if favorites {
+            if self.library_filter == 0 {
+                "Избранное"
+            } else {
+                WATCH_STATUSES
+                    .get(self.library_filter)
+                    .map(|(_, label)| *label)
+                    .unwrap_or("Избранное")
+            }
         } else {
             "История"
-        }));
+        };
+        let mut heading = div()
+            .flex()
+            .gap_3()
+            .items_center()
+            .child(
+                div()
+                    .text_size(px(30.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(title_name),
+            )
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(rgb(MUTED))
+                    .child(total.to_string()),
+            );
         if favorites {
+            heading = heading.child(div().flex_1()).child(self.detail_menu_button(
+                "library-status",
+                "Списки".into(),
+                cx,
+            ));
+        }
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .pt(px(36.))
+            .child(heading);
+        if favorites && self.detail_menu == Some("library-status") {
             body = body.child(div().flex().flex_wrap().gap_2().children(
                 WATCH_STATUSES.iter().enumerate().map(|(i, (_, label))| {
-                    action(
+                    self.chip(
                         format!("library-filter-{i}"),
-                        if i == 0 { "Избранное" } else { *label },
+                        if i == 0 {
+                            "Избранное".into()
+                        } else {
+                            (*label).to_owned()
+                        },
+                        String::new(),
                         self.library_filter == i,
                         cx,
                         move |a, _, cx| {
                             a.catalog.library_filter = i;
                             a.catalog.library_offset = 0;
+                            a.catalog.detail_menu = None;
                             a.catalog.fetch_art(cx);
                             cx.notify();
                         },
@@ -1882,26 +2643,208 @@ impl Catalog {
                 }),
             ));
         }
-        body = body.child(if items.is_empty() {
-            note("Пока ничего нет")
+        let title_for = |r: &Value| {
+            let id = s(&r["title_id"]);
+            let mut t = self
+                .saved
+                .get(id)
+                .cloned()
+                .or_else(|| {
+                    list(&self.page_data["titles"])
+                        .iter()
+                        .find(|t| t["id"] == id)
+                        .cloned()
+                })
+                .unwrap_or_else(|| r["summary"].clone());
+            t["id"] = Value::String(id.to_owned());
+            t
+        };
+        let visible = records.iter().skip(self.library_offset).take(SIZE);
+        if favorites {
+            let items: Vec<_> = visible.map(|r| title_for(r)).collect();
+            if !items.is_empty() {
+                body = body.child(self.grid(&items, width, cx));
+            }
         } else {
-            self.grid(&items, width, cx)
-        });
-        if total > SIZE || self.library_offset > 0 {
-            let mut paging = div().flex().items_center().gap_2().child(note(format!(
-                "{} / {}",
-                self.library_offset / SIZE + 1,
-                total.div_ceil(SIZE).max(1)
+            for (i, r) in visible.enumerate() {
+                let t = title_for(r);
+                let open = t.clone();
+                let resume = t.clone();
+                let p = &r["progress"];
+                let id = s(&r["title_id"]).to_owned();
+                let remove_id = id.clone();
+                let pos = p["position_sec"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.)
+                    .unwrap_or(0.);
+                let duration = p["duration_sec"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.)
+                    .unwrap_or(0.);
+                let clock = |s: f64| {
+                    let s = s as u64;
+                    format!("{}:{:02}", s / 60, s % 60)
+                };
+                let mut info = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::BOLD)
+                            .line_clamp(2)
+                            .child(name(&t)),
+                    )
+                    .child(note(format!(
+                        "Серия {}  ·  {} / {}",
+                        n(&p["episode"]),
+                        clock(pos),
+                        clock(duration)
+                    )));
+                if duration > 0. {
+                    info = info.child(
+                        div()
+                            .h(px(4.))
+                            .w_full()
+                            .rounded_full()
+                            .bg(rgb(0x333337))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .w(gpui::relative((pos / duration).clamp(0., 1.) as f32))
+                                    .bg(rgb(0x70b7ff)),
+                            ),
+                    );
+                }
+                let mut line = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .rounded(px(12.))
+                    .bg(rgb(0x19191d))
+                    .child(
+                        div()
+                            .id(("history-open", i))
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .child(self.art(s(&t["poster_url"]), 62., 88.))
+                            .child(info)
+                            .on_click(
+                                cx.listener(move |a, _, _, cx| a.catalog.open(open.clone(), cx)),
+                            ),
+                    )
+                    .child(action(
+                        format!("history-resume-{i}"),
+                        if p["watched"] == true {
+                            "Сначала"
+                        } else {
+                            "Продолжить"
+                        },
+                        true,
+                        cx,
+                        move |a, _, cx| {
+                            a.catalog.open(resume.clone(), cx);
+                            a.catalog.resume_requested = true;
+                        },
+                    ));
+                if self.history_remove.as_deref() == Some(id.as_str()) {
+                    line = line
+                        .child(action(
+                            format!("history-remove-confirm-{i}"),
+                            "Удалить запись",
+                            false,
+                            cx,
+                            move |a, _, cx| {
+                                let mut patch = json!({"progress":null,"watched":null});
+                                if let Some(record) = a.catalog.record(&remove_id).as_object() {
+                                    for key in record.keys().filter(|k| k.starts_with("episode:")) {
+                                        patch[key] = Value::Null;
+                                    }
+                                }
+                                a.catalog.history_remove = None;
+                                a.catalog.profile(
+                                    Action::Change {
+                                        id: remove_id.clone(),
+                                        patch,
+                                    },
+                                    cx,
+                                );
+                            },
+                        ))
+                        .child(action(
+                            format!("history-cancel-{i}"),
+                            "Отмена",
+                            false,
+                            cx,
+                            |a, _, cx| {
+                                a.catalog.history_remove = None;
+                                cx.notify();
+                            },
+                        ));
+                } else {
+                    line = line.child(action(
+                        format!("history-remove-{i}"),
+                        "Убрать",
+                        false,
+                        cx,
+                        move |a, _, cx| {
+                            a.catalog.history_remove = Some(id.clone());
+                            cx.notify();
+                        },
+                    ));
+                }
+                body = body.child(line);
+            }
+        }
+        if total == 0 {
+            let message = if !self.library_queries[if favorites { 0 } else { 1 }]
+                .trim()
+                .is_empty()
+            {
+                "Совпадений нет"
+            } else if favorites {
+                "Нажмите на закладку в каталоге, чтобы сохранить тайтл."
+            } else {
+                "Начните смотреть серию, чтобы продолжить с этого места."
+            };
+            body = body.child(note(message)).child(div().flex().child(action(
+                "open-catalog",
+                "Открыть каталог",
+                true,
+                cx,
+                |a, w, cx| a.navigate(Page::Catalog, w, cx),
             )));
+        }
+        if total > SIZE || self.library_offset > 0 {
+            let mut paging = div()
+                .flex()
+                .justify_center()
+                .items_center()
+                .gap_2()
+                .child(note(format!(
+                    "{} / {}",
+                    self.library_offset / SIZE + 1,
+                    total.div_ceil(SIZE).max(1)
+                )));
             if self.library_offset > 0 {
-                paging = paging.child(action("library-prev", "←", false, cx, |a, _, cx| {
+                paging = paging.child(action("library-prev", "‹", false, cx, |a, _, cx| {
                     a.catalog.library_offset = a.catalog.library_offset.saturating_sub(SIZE);
                     a.catalog.fetch_art(cx);
                     cx.notify();
                 }));
             }
             if self.library_offset + SIZE < total {
-                paging = paging.child(action("library-next", "→", false, cx, |a, _, cx| {
+                paging = paging.child(action("library-next", "›", false, cx, |a, _, cx| {
                     a.catalog.library_offset += SIZE;
                     a.catalog.fetch_art(cx);
                     cx.notify();
@@ -1909,7 +2852,14 @@ impl Catalog {
             }
             body = body.child(paging);
         }
-        body
+        if favorites {
+            body
+        } else {
+            div()
+                .flex()
+                .justify_center()
+                .child(body.w(px(width.min(960.))))
+        }
     }
     fn persist_preferences(&mut self) {
         let value = json!({"cache_limit_bytes":self.cache_limit,"list_mode":self.list_mode,"show_filters":self.show_filters});
@@ -1980,60 +2930,136 @@ impl Catalog {
         .detach();
         cx.notify();
     }
-    fn settings(&self, cx: &Context<AnimeView>) -> Div {
-        let stats = self.cache_stats.as_ref();
+    fn settings_section(title: &str, path: &str, content: impl IntoElement) -> Div {
         div()
             .flex()
-            .flex_col()
-            .gap_4()
-            .max_w(px(768.))
-            .child(header("Настройки"))
-            .child(note(format!("Сервер: {}", self.server)))
-            .child(note(format!(
-                "Каталог: версия {} · {:.1} МиБ",
-                self.catalog_status
-                    .revision
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| "—".into()),
-                self.catalog_status.size_bytes as f64 / 1048576.
-            )))
-            .child(action(
-                "settings-refresh",
-                "Обновить каталог",
-                false,
-                cx,
-                |a, _, cx| a.catalog.refresh("refresh", cx),
-            ))
-            .child(action(
-                "settings-restore",
-                "Восстановить каталог",
-                false,
-                cx,
-                |a, _, cx| a.catalog.refresh("restore", cx),
-            ))
-            .child(header("Кэш изображений"))
-            .child(note(if let Some(stats)=stats {
-                format!("{:.1} МиБ · файлов {} · лимит {} МиБ", stats.size_bytes as f64 / MIB as f64, stats.file_count,self.cache_limit / MIB)
-            } else { "Размер кэша пока не измерен".into() }))
-            .child(note("Лимит относится только к сохранённым на диске постерам и превью. Уменьшение лимита удаляет старые изображения. После очистки они загрузятся заново. Каталог, аккаунт и история не удаляются."))
-            .child(div().flex().gap_2().children(CACHE_LIMITS.into_iter().map(|limit| {
-                action(format!("cache-limit-{limit}"),format!("{} МиБ",limit / MIB),self.cache_limit == limit,cx,move |a,_,cx| a.catalog.set_cache_limit(limit,cx))
-            })))
-            .child(if self.confirm_cache_clear {
-                div().flex().flex_col().gap_2()
-                    .child(note("Удалить сохранённые изображения из кэша?"))
-                    .child(div().flex().gap_2()
-                        .child(action("cache-confirm","Да, очистить",false,cx,|a,_,cx| { a.catalog.confirm_cache_clear=false; a.catalog.settings_notice=None; a.catalog.update_cache_settings(Some(true),cx); }))
-                        .child(action("cache-cancel","Отмена",false,cx,|a,_,cx| { a.catalog.confirm_cache_clear=false; cx.notify(); })))
-            } else if self.cache_busy {
-                note("Обновление данных кэша…")
+            .w_full()
+            .items_start()
+            .child(
+                div()
+                    .w(px(220.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(crate::nav_icon(path, 20., BLUE))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_size(px(16.))
+                            .child(title.to_string()),
+                    ),
+            )
+            .child(div().flex_1().min_w_0().child(content))
+    }
+    fn section_separator() -> Div {
+        div().w_full().h(px(1.)).bg(rgb(0x242428))
+    }
+    fn profile_pill(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        primary: bool,
+        enabled: bool,
+        cx: &Context<AnimeView>,
+        f: impl Fn(&mut AnimeView, &mut Window, &mut Context<AnimeView>) + 'static,
+    ) -> AnyElement {
+        let button = div()
+            .id(id.into())
+            .flex_shrink_0()
+            .h(px(37.))
+            .px(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .text_size(px(13.))
+            .bg(rgb(if !enabled {
+                PANEL
+            } else if primary {
+                0xf6f6f8
             } else {
-                div().flex().gap_2()
-                    .child(action("cache-size","Обновить размер",false,cx,|a,_,cx| a.catalog.update_cache_settings(None,cx)))
-                    .child(action("cache-clear","Очистить изображения",false,cx,|a,_,cx| { a.catalog.confirm_cache_clear=true; cx.notify(); }))
-            })
-            .children(self.settings_notice.as_ref().map(|s| note(s.clone())))
-            .child(note("Отдельный профиль GPUI. Раскладка каталога и лимит изображений сохраняются локально."))
+                0x19191d
+            }))
+            .text_color(rgb(if !enabled {
+                MUTED
+            } else if primary {
+                BG
+            } else {
+                0xf6f6f8
+            }))
+            .child(label.into());
+        if enabled {
+            button
+                .hover(move |style| style.bg(rgb(if primary { 0xdbeaff } else { 0x343439 })))
+                .cursor_pointer()
+                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| f(a, w, cx)))
+                .into_any_element()
+        } else {
+            button.into_any_element()
+        }
+    }
+    fn settings(&self, cx: &Context<AnimeView>) -> Div {
+        let stats = self.cache_stats.as_ref();
+        let user = self.profile_data["user"]["username"]
+            .as_str()
+            .filter(|s| !s.is_empty());
+        let profile=div().flex().items_center().gap(px(12.))
+            .child(div().flex_1().flex().flex_col().gap(px(5.))
+                .child(div().font_weight(gpui::FontWeight::BOLD).text_size(px(15.)).child(user.unwrap_or("Гость").to_string()))
+                .child(note(if user.is_none() {"История и избранное хранятся на этом устройстве. Войдите, чтобы продолжить просмотр на другом."}else{"Управление профилем, синхронизацией и локальной историей."})))
+            .child(Self::profile_pill("settings-profile",if user.is_none() {"Войти"}else{"Профиль"},true,true,cx,|a,w,cx|a.navigate(Page::Account,w,cx)));
+        let player=div().flex().flex_col().gap(px(8.))
+            .children(["Следующая серия","Пропускать опенинг","Пропускать эндинг"].map(|label|
+                div().flex().items_center().justify_between().text_color(rgb(MUTED)).text_size(px(14.))
+                    .child(label.to_string()).child(div().w(px(30.)).h(px(18.)).rounded_full().bg(rgb(0x303034))
+                        .flex().items_center().px(px(3.)).child(div().size(px(12.)).rounded_full().bg(rgb(0x77777e))))))
+            .child(note("Переключатели автоматического пропуска и следующей серии ещё не перенесены в новый GPUI-плеер."));
+        let sync_status = if self.syncing {
+            "Обновление каталога…".to_string()
+        } else if self.catalog_status.error.is_some() {
+            "Не удалось обновить каталог".to_string()
+        } else if let Some(rev) = self.catalog_status.revision {
+            format!("Каталог обновлён · ревизия {rev}")
+        } else {
+            "Локальная копия каталога ещё не загружена".to_string()
+        };
+        let catalog=div().flex().flex_col().gap(px(10.))
+            .child(div().flex().items_center().gap(px(10.)).child(note(sync_status).flex_1())
+                .child(Self::profile_pill("settings-refresh","Обновить",false,!self.syncing,cx,|a,_,cx|a.catalog.refresh("refresh",cx))))
+            .child(note("Локальная копия позволяет искать и открывать карточки без сети. Обновите каталог, чтобы увидеть новые тайтлы и серии."))
+            .child(div().flex().items_center().gap(px(10.))
+                .child(note(format!("Сведения о каталоге · {:.1} MB",self.catalog_status.size_bytes as f64/MIB as f64)).flex_1())
+                .child(Self::profile_pill("settings-restore","Восстановить",false,!self.syncing,cx,|a,_,cx|a.catalog.refresh("restore",cx))));
+        let cache=div().flex().flex_col().gap(px(8.))
+            .child(div().flex().items_center().gap(px(12.))
+                .child(div().font_weight(gpui::FontWeight::BOLD).text_size(px(15.)).child("Изображения"))
+                .child(note(stats.map(|s|format!("{:.1} MB · Файлов {}",s.size_bytes as f64/MIB as f64,s.file_count)).unwrap_or_else(||"Статистика пока не измерена".into())).flex_1())
+                .child(Self::profile_pill("cache-clear","Очистить",false,!self.cache_busy && stats.is_some_and(|s|s.file_count>0),cx,|a,_,cx|{a.catalog.confirm_cache_clear=true;cx.notify();})))
+            .child(note("Постеры и превью серий сохраняются на диске, чтобы быстрее открываться. После очистки они загрузятся заново при просмотре каталога."))
+            .child(div().flex().items_center().gap(px(4.)).child(div().text_size(px(14.)).flex_1().child("Лимит кэша изображений"))
+                .children(CACHE_LIMITS.into_iter().map(|limit|Self::profile_pill(format!("cache-limit-{limit}"),if limit==1024*MIB {"1 GB".into()}else{format!("{} MB",limit/MIB)},self.cache_limit==limit,!self.cache_busy,cx,move|a,_,cx|a.catalog.set_cache_limit(limit,cx)))))
+            .children(self.confirm_cache_clear.then(||div().flex().flex_col().gap_2()
+                .child(note("Удалить сохранённые изображения из кэша?"))
+                .child(div().flex().items_center().gap_2()
+                    .child(Self::profile_pill("cache-confirm","Да, очистить",true,true,cx,|a,_,cx|{a.catalog.confirm_cache_clear=false;a.catalog.settings_notice=None;a.catalog.update_cache_settings(Some(true),cx);}))
+                    .child(Self::profile_pill("cache-cancel","Отмена",false,true,cx,|a,_,cx|{a.catalog.confirm_cache_clear=false;cx.notify();})))))
+            .children(self.cache_busy.then(||note("Выполняется операция с кэшем…")))
+            .children(self.settings_notice.as_ref().map(|s|note(s.clone())))
+            .child(Self::profile_pill("cache-size","Проверить размер",false,!self.cache_busy,cx,|a,_,cx|a.catalog.update_cache_settings(None,cx)));
+        div().flex().flex_col().gap(px(25.)).max_w(px(768.)).pt(px(52.))
+            .child(div().font_weight(gpui::FontWeight::BOLD).text_size(px(30.)).child("Настройки"))
+            .child(div().h(px(1.)))
+            .child(Self::settings_section("Профиль","M12 2a10 10 0 1 0 0 20a10 10 0 0 0 0-20M12 6a3 3 0 1 0 0 6a3 3 0 0 0 0-6M6 19a6 6 0 0 1 12 0",profile))
+            .child(Self::section_separator())
+            .child(Self::settings_section("Плеер","M3 4h18v16H3z M10 8l6 4-6 4z",player))
+            .child(Self::section_separator())
+            .child(Self::settings_section("Каталог","M4 3v18M8 3v18M12 4l4 16M17 3l3 17",catalog))
+            .child(Self::section_separator())
+            .child(Self::settings_section("Кэш","M5 5h14l3 7v7H2v-7zM2 12h20M6 16h2",cache))
+            .child(Self::section_separator())
+            .child(Self::settings_section("Язык","M4 5h12M10 3v2c0 6-3 9-6 10M6 8c1 3 4 5 7 6M14 20l4-10 4 10M15 17h6",note("Русский. Переключение языка пока не перенесено.")))
+            .child(Self::section_separator())
+            .child(Self::settings_section("Ваши данные","M3 4h12l5 5v11H3zM15 4v5h5",note("Отдельный профиль GPUI. Локальная библиотека, каталог и изображения хранятся только в его каталоге данных.")))
     }
     fn resume_at(&self, title: &Value, episode: &Episode) -> f64 {
         let record = self.record(s(&title["id"]));
@@ -2129,6 +3155,7 @@ impl Catalog {
         }
         let username = self.username.trim().to_owned();
         let password = std::mem::take(&mut self.password);
+        self.password_revealed = false;
         self.error = None;
         self.profile(
             Action::Auth {
@@ -2143,6 +3170,11 @@ impl Catalog {
             cx,
         );
     }
+    pub fn focus_account(&self, window: &mut Window, cx: &mut Context<AnimeView>) {
+        if self.profile_data["user"].is_null() {
+            self.username_focus.focus(window, cx);
+        }
+    }
     fn account_input(&self, password: bool, cx: &Context<AnimeView>) -> AnyElement {
         let current = if password {
             &self.password
@@ -2154,19 +3186,12 @@ impl Catalog {
         } else {
             &self.username_focus
         };
-        let text = if current.is_empty() {
-            if password {
-                "Пароль"
-            } else {
-                "Имя пользователя"
-            }
-            .to_owned()
-        } else if password {
-            "●".repeat(current.chars().count())
+        let text = if password && !self.password_revealed {
+            "•".repeat(current.chars().count())
         } else {
             current.clone()
         };
-        div()
+        let mut field = div()
             .id(if password {
                 "account-password"
             } else {
@@ -2174,11 +3199,18 @@ impl Catalog {
             })
             .track_focus(focus)
             .w_full()
-            .rounded_md()
-            .bg(rgb(PANEL))
-            .px_3()
-            .py_2()
-            .child(text)
+            .h(px(42.))
+            .rounded(px(11.))
+            .bg(rgb(0x2b2b31))
+            .border_1()
+            .border_color(rgb(0x2b2b31))
+            .focus(|style| style.border_color(rgb(0x96969c)))
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(12.))
+            .text_size(px(14.))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(text))
             .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                 if password {
                     a.catalog.password_focus.focus(w, cx)
@@ -2186,11 +3218,24 @@ impl Catalog {
                     a.catalog.username_focus.focus(w, cx)
                 }
             }))
-            .on_key_down(cx.listener(move |a, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(move |a, event: &KeyDownEvent, w, cx| {
                 let cat = &mut a.catalog;
                 let k = &event.keystroke;
+                if k.key == "tab" {
+                    if password {
+                        cat.username_focus.focus(w, cx)
+                    } else {
+                        cat.password_focus.focus(w, cx)
+                    };
+                    cx.stop_propagation();
+                    return;
+                }
                 if k.key == "enter" {
-                    cat.auth(cx);
+                    if !password {
+                        cat.password_focus.focus(w, cx)
+                    } else {
+                        cat.auth(cx)
+                    };
                     return;
                 }
                 let value = if password {
@@ -2202,80 +3247,158 @@ impl Catalog {
                     value.pop();
                 } else if let Some(text) = k.key_char.as_ref() {
                     if !text.chars().any(char::is_control) && value.len() + text.len() <= 256 {
-                        value.push_str(text)
+                        value.push_str(text);
                     }
                 }
                 cx.notify();
-            }))
-            .into_any_element()
+            }));
+        if password {
+            field=field.child(div().id("reveal-password").size(px(26.)).rounded_full().flex().items_center().justify_center()
+                .hover(|style|style.bg(rgb(0x35353a))).cursor_pointer()
+                .child(crate::nav_icon(if self.password_revealed {"M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.7 10.7 0 0 1 12 5c5.5 0 9 7 9 7a14 14 0 0 1-3.1 3.9M6.3 6.3C4.1 7.8 3 12 3 12s3.5 7 9 7c1.4 0 2.7-.5 3.8-1.1"}else{"M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12M12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6"},17.,MUTED))
+                .on_click(cx.listener(|a,_:&ClickEvent,_,cx|{a.catalog.password_revealed=!a.catalog.password_revealed;cx.stop_propagation();cx.notify();})));
+        }
+        field.into_any_element()
     }
     fn account(&self, cx: &Context<AnimeView>) -> Div {
         let user = self.profile_data["user"]["username"]
             .as_str()
-            .unwrap_or("Гость");
-        let mut body = div()
+            .filter(|s| !s.is_empty());
+        let guest = user.is_none() || self.profile_data["error"] == "unauthorized";
+        let title = if guest {
+            if self.register {
+                "Регистрация"
+            } else {
+                "Вход в профиль"
+            }
+        } else {
+            user.unwrap_or("Профиль")
+        };
+        let mut card = div()
+            .w(px(392.))
+            .max_w(gpui::relative(0.95))
+            .p(px(30.))
+            .rounded(px(22.))
+            .bg(rgb(0x1c1c20))
             .flex()
             .flex_col()
-            .gap_4()
-            .max_w(px(768.))
-            .child(header("Профиль"))
-            .child(header(user.to_owned()))
-            .child(note("Избранное и история хранятся локально."))
-            .child(action(
-                "profile-update",
-                "Обновить профиль",
-                false,
-                cx,
-                |a, _, cx| a.catalog.profile(Action::View, cx),
-            ));
-        if self.profile_data["user"].is_null() {
-            body=body.child(note(format!("Логин и пароль отправляются выбранному серверу {}. Сеанс хранится в системной связке ключей.",self.server)))
-                .child(self.account_input(false,cx)).child(self.account_input(true,cx))
-                .child(action("profile-auth",if self.register{"Зарегистрироваться"}else{"Войти"},true,cx,|a,_,cx|a.catalog.auth(cx)))
-                .child(action("auth-mode",if self.register{"Уже есть аккаунт"}else{"Создать аккаунт"},false,cx,|a,_,cx|{a.catalog.register=!a.catalog.register; a.catalog.password.clear();cx.notify();}));
-        } else {
-            body = body
-                .child(action(
-                    "profile-sync",
-                    "Синхронизировать",
-                    false,
-                    cx,
-                    |a, _, cx| a.catalog.profile(Action::Sync, cx),
-                ))
-                .child(action(
-                    "profile-logout",
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_size(px(24.))
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .id("close-account")
+                            .size(px(31.))
+                            .rounded_full()
+                            .bg(rgb(0x28282d))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|style| style.bg(rgb(0x35353a)))
+                            .cursor_pointer()
+                            .child(crate::nav_icon("M18 6L6 18M6 6l12 12", 17., MUTED))
+                            .on_click(
+                                cx.listener(|a, _: &ClickEvent, w, cx| a.close_account(w, cx)),
+                            ),
+                    ),
+            )
+            .child(note(self.server.clone()));
+        if guest {
+            card=card.child(div().h(px(5.)))
+                .child(div().flex().flex_col().gap(px(5.)).text_size(px(13.)).child("Логин").child(self.account_input(false,cx)))
+                .child(div().flex().flex_col().gap(px(5.)).text_size(px(13.)).child("Пароль").child(self.account_input(true,cx)))
+                .children(self.register.then(||note("Логин от 3 символов, пароль от 6.")))
+                .child(div().id("profile-auth").h(px(42.)).rounded(px(11.)).w_full().flex().items_center().justify_center()
+                    .bg(rgb(if self.account_busy{PANEL}else{0xf6f6f8})).text_color(rgb(if self.account_busy{MUTED}else{BG})).text_size(px(14.))
+                    .hover(|style|style.bg(rgb(0xdbeaff))).cursor_pointer().child(if self.account_busy{"Подождите…"}else if self.register{"Создать аккаунт"}else{"Войти"})
+                    .on_click(cx.listener(|a,_:&ClickEvent,_,cx|a.catalog.auth(cx))))
+                .child(div().id("auth-mode").h(px(33.)).w_full().flex().items_center().justify_center().text_color(rgb(BLUE)).text_size(px(13.))
+                    .cursor_pointer().child(if self.register{"Вернуться ко входу"}else{"Регистрация"})
+                    .on_click(cx.listener(|a,_:&ClickEvent,_,cx|if !a.catalog.account_busy{a.catalog.register=!a.catalog.register;a.catalog.password.clear();a.catalog.password_revealed=false;cx.notify();})))
+                .child(Self::section_separator())
+                .child(note("История гостя хранится на этом устройстве. После входа её можно добавить в профиль."));
+            if user.is_some() {
+                card = card.child(Self::profile_pill(
+                    "profile-logout-expired",
                     "Выйти",
                     false,
+                    !self.account_busy,
                     cx,
-                    |a, _, cx| {
-                        a.catalog.password.clear();
-                        a.catalog.profile(Action::Logout, cx)
-                    },
+                    |a, _, cx| a.catalog.profile(Action::Logout, cx),
                 ));
+            }
+        } else {
+            card = card
+                .child(note(format!(
+                    "Изменений в очереди: {}",
+                    self.profile_data["pending"].as_u64().unwrap_or(0)
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(Self::profile_pill(
+                            "profile-sync",
+                            "Обновить",
+                            false,
+                            !self.account_busy,
+                            cx,
+                            |a, _, cx| a.catalog.profile(Action::Sync, cx),
+                        ))
+                        .child(Self::profile_pill(
+                            "profile-logout",
+                            "Выйти",
+                            false,
+                            !self.account_busy,
+                            cx,
+                            |a, _, cx| {
+                                a.catalog.password.clear();
+                                a.catalog.profile(Action::Logout, cx);
+                            },
+                        )),
+                );
             if self.profile_data["merge_available"] == true {
-                body = body
+                card = card
+                    .child(Self::section_separator())
                     .child(note("Объединить гостевую библиотеку с аккаунтом?"))
-                    .child(action(
-                        "merge-yes",
-                        "Объединить",
-                        true,
-                        cx,
-                        |a, _, cx| a.catalog.profile(Action::Merge { accept: true }, cx),
-                    ))
-                    .child(action(
-                        "merge-no",
-                        "Не объединять",
-                        false,
-                        cx,
-                        |a, _, cx| a.catalog.profile(Action::Merge { accept: false }, cx),
-                    ));
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(Self::profile_pill(
+                                "merge-yes",
+                                "Объединить",
+                                true,
+                                !self.account_busy,
+                                cx,
+                                |a, _, cx| a.catalog.profile(Action::Merge { accept: true }, cx),
+                            ))
+                            .child(Self::profile_pill(
+                                "merge-no",
+                                "Не объединять",
+                                false,
+                                !self.account_busy,
+                                cx,
+                                |a, _, cx| a.catalog.profile(Action::Merge { accept: false }, cx),
+                            )),
+                    );
             }
             for (i, c) in list(&self.profile_data["conflicts"]).iter().enumerate() {
                 let id = s(&c["title_id"]).to_owned();
                 let field = s(&c["field"]).to_owned();
                 let id2 = id.clone();
                 let field2 = field.clone();
-                body = body
+                card = card
                     .child(note(format!(
                         "Конфликт {}: на устройстве {}, на сервере {}",
                         field, c["local"], c["remote"]
@@ -2284,10 +3407,11 @@ impl Catalog {
                         div()
                             .flex()
                             .gap_2()
-                            .child(action(
+                            .child(Self::profile_pill(
                                 format!("conflict-{i}-local"),
                                 "Сохранить локальное",
                                 true,
+                                !self.account_busy,
                                 cx,
                                 move |a, _, cx| {
                                     a.catalog.profile(
@@ -2300,10 +3424,11 @@ impl Catalog {
                                     )
                                 },
                             ))
-                            .child(action(
+                            .child(Self::profile_pill(
                                 format!("conflict-{i}-remote"),
                                 "Версия сервера",
                                 false,
+                                !self.account_busy,
                                 cx,
                                 move |a, _, cx| {
                                     a.catalog.profile(
@@ -2319,28 +3444,54 @@ impl Catalog {
                     );
             }
         }
-        body
+        if let Some(error) = self.error.as_ref() {
+            card = card.child(note(error.clone()).text_color(rgb(0xff9a9a)));
+        }
+        div()
+            .size_full()
+            .bg(rgb(0x09090d))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(20.))
+            .child(
+                div()
+                    .id("account-scroll")
+                    .max_h(gpui::relative(0.97))
+                    .overflow_y_scroll()
+                    .child(card),
+            )
     }
     pub fn render(&self, page: Page, viewport: f32, cx: &mut Context<AnimeView>) -> Div {
-        let width = (viewport * 0.94).min(1550.).max(200.);
+        if page == Page::Account {
+            return self.account(cx);
+        }
+        let width = if self.selected.is_some()
+            && matches!(page, Page::Catalog | Page::Favorites | Page::History)
+        {
+            viewport.min(1280.)
+        } else {
+            (viewport * 0.94).min(1550.)
+        }
+        .max(200.);
         let content = match page {
             Page::Catalog => {
                 if let Some(t) = self.selected.as_ref() {
-                    self.detail_view(t, cx)
+                    self.detail_view(t, viewport, cx)
                 } else {
                     self.catalog_view(viewport, width, cx)
                 }
             }
             Page::Favorites => {
                 if let Some(t) = self.selected.as_ref() {
-                    self.detail_view(t, cx)
+                    self.detail_view(t, viewport, cx)
                 } else {
                     self.personal(true, width, cx)
                 }
             }
             Page::History => {
                 if let Some(t) = self.selected.as_ref() {
-                    self.detail_view(t, cx)
+                    self.detail_view(t, viewport, cx)
                 } else {
                     self.personal(false, width, cx)
                 }

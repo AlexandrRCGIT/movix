@@ -45,6 +45,7 @@ impl Page {
 
 struct AnimeView {
     page: Page,
+    account_return: Page,
     catalog: catalog::Catalog,
     logo: Option<Arc<RenderImage>>,
     catalog_ready: bool,
@@ -75,6 +76,7 @@ impl AnimeView {
         let volume = if smoke.is_some() { 0.0 } else { 1.0 };
         Self {
             page: Page::Catalog,
+            account_return: Page::Catalog,
             catalog: catalog::Catalog::new(cx),
             logo: load_brand_logo(),
             catalog_ready: false,
@@ -126,6 +128,13 @@ impl AnimeView {
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if page == Page::Account && self.page != Page::Account {
+            self.account_return = if self.page == Page::Player {
+                Page::Catalog
+            } else {
+                self.page
+            };
+        }
         if self.page == Page::Player && page != Page::Player {
             self.stop(window, cx);
         }
@@ -134,12 +143,22 @@ impl AnimeView {
             self.catalog.refresh("auto", cx);
             self.catalog.profile(Action::View, cx);
         }
-        if self.page != page && !(self.page == Page::Player && page == Page::Catalog) {
+        if self.page != page
+            && page != Page::Account
+            && self.page != Page::Account
+            && !(self.page == Page::Player && page == Page::Catalog)
+        {
             self.catalog.reset_detail();
         }
         self.page = page;
         self.catalog.show_page(page, cx);
+        if page == Page::Account {
+            self.catalog.focus_account(window, cx);
+        }
         cx.notify();
+    }
+    fn close_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(self.account_return, window, cx);
     }
 
     fn open_url(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -985,7 +1004,10 @@ impl Render for AnimeView {
             .font_family("Segoe UI")
             .flex()
             .flex_col()
-            .children((self.page != Page::Player).then(|| self.nav(width, cx)))
+            .children(
+                (self.page != Page::Player && self.page != Page::Account)
+                    .then(|| self.nav(width, cx)),
+            )
             .child(body)
     }
 }
