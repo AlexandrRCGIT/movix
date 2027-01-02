@@ -719,6 +719,23 @@ async fn clear_image_cache(state: State<'_, AppCoreState>) -> Result<(), String>
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(all(windows, feature = "rust-player"))]
+    let context = {
+        let mut context = context;
+        // GDI may clear the alpha byte when scaling. Keep DWM composition
+        // opaque and enable transparency only on the WebView2 overlay below.
+        if let Some(main) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+        {
+            main.transparent = false;
+        }
+        context
+    };
     let http = reqwest::Client::new();
     let cache_dir = dirs_cache_fallback();
     let torrent_dir = cache_dir.parent().unwrap_or(&cache_dir).join("torrents");
@@ -823,11 +840,14 @@ pub fn run() {
                     }
                 });
             }
-            // Paint the host behind mpv. The WebView must remain transparent.
+            // The native player paints the host behind the WebView controls.
             #[cfg(target_os = "windows")]
             if let Some(main) = app.get_webview_window("main") {
                 let host = main.as_ref().window();
                 host.set_background_color(Some(tauri::window::Color(0, 0, 0, 255)))?;
+                #[cfg(feature = "rust-player")]
+                main.as_ref()
+                    .set_background_color(Some(tauri::window::Color(0, 0, 0, 0)))?;
             }
             // Ensure app_cache_dir exists for consistency
             if let Ok(dir) = app.path().app_cache_dir() {
@@ -849,7 +869,7 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 
