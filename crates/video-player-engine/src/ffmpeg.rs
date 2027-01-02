@@ -171,6 +171,12 @@ impl AsRef<[u8]> for Pixels {
 pub struct Bgra(TimeBase, Option<software::scaling::Context>);
 impl Convert<frame::Video> for Bgra {
     type Output = Video;
+    fn before(&self, f: &frame::Video, position: f64) -> bool {
+        self.0
+            .pts(f.timestamp())
+            .is_ok_and(|pts| pts + 0.001 < position)
+    }
+
     fn convert(&mut self, f: frame::Video) -> Result<Video> {
         let pts = self.0.pts(f.timestamp())?;
         let (width, height) = (f.width(), f.height());

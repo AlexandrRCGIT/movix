@@ -122,6 +122,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
       if (next.phase === "playing" || next.phase === "paused") {
         pending.current.resume = next.position_sec;
         if (!uncovered && next.video_ready) {
+          window.clearTimeout(timeout);
           uncovered = true;
           requestAnimationFrame(() => { if (active()) mark.current("uncovered"); });
         }
@@ -182,7 +183,7 @@ export function usePlayer(titleId: string, episode: Episode, actionAt: number | 
       mark.current("load");
       await invoke("player_load", { url: list[0].url, sessionId: id, resume, paused, events: !!unlisten, torrent: !!episode.stream_url });
       if (!active()) return;
-      window.clearTimeout(timeout);
+      if (!flags.rustPlayer || episode.stream_url) window.clearTimeout(timeout);
       ready.current = true;
       if (paused !== pending.current.paused || pending.current.force) {
         await invoke("player_set_pause", { sessionId: id, order: ++order.current, paused: pending.current.paused });

@@ -53,6 +53,11 @@ impl Shared {
         let mut batch = Timeline::default();
         let mut s = self.state.lock().unwrap();
         s.status.duration = duration;
+        if duration > 0. && s.seek.is_some_and(|at| at >= duration) {
+            let at = (duration - 0.1).max(0.);
+            s.queue = Timeline::at(at);
+            s.seek = Some(at);
+        }
         while !self.stopped() {
             if s.seek.is_none() && (s.eof || s.queue.full()) {
                 s = self.changed.wait(s).unwrap();
@@ -181,9 +186,11 @@ impl Player {
                     }
                     s.status.position = s.queue.position;
                     s.status.buffered = s.queue.buffered();
-                    if s.eof && s.queue.drained() && !s.status.paused {
-                        if !s.status.ready {
-                            s.status.error = Some("No video decoded".into());
+                    if s.eof && !s.status.ready {
+                        s.status.error = Some("No video decoded".into());
+                    } else if s.eof && s.queue.drained() && !s.status.paused {
+                        if s.status.duration - s.status.position > 2. {
+                            s.status.error = Some("Stream ended early".into());
                         } else {
                             s.status.ended = true;
                         }

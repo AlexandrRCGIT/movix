@@ -24,6 +24,10 @@ pub trait Decoder<P> {
 
 pub trait Convert<F> {
     type Output;
+    /// Skip expensive conversion of frames decoded only to rebuild codec state.
+    fn before(&self, _frame: &F, _position: f64) -> bool {
+        false
+    }
     fn convert(&mut self, frame: F) -> Result<Self::Output>;
 }
 
@@ -98,7 +102,9 @@ where
                 _ => None,
             };
             for frame in self.video.decode(input)? {
-                queue.push_video(self.scale.convert(frame)?)?;
+                if !self.scale.before(&frame, queue.position) {
+                    queue.push_video(self.scale.convert(frame)?)?;
+                }
             }
         }
         Ok(packet.is_some())
@@ -155,7 +161,10 @@ impl Timeline {
     }
 
     pub fn full(&self) -> bool {
-        self.audio.len() >= 128 || self.video.len() >= 6 && !self.audio.is_empty()
+        // Avoid blocking the producer before the other track can start.
+        !self.video.is_empty()
+            && !self.audio.is_empty()
+            && (self.audio.len() >= 128 || self.video.len() >= 4)
     }
 
     pub fn check_limits(&self) -> Result<()> {
@@ -199,7 +208,7 @@ impl Timeline {
                 }
                 let index = self.offset as usize;
                 if index >= b.samples.len() {
-                    self.offset = (self.offset - b.samples.len() as f64).rem_euclid(1.);
+                    self.offset -= b.samples.len() as f64;
                     self.audio.pop_front();
                     continue;
                 }
@@ -226,6 +235,16 @@ mod tests {
             samples: vec![(0., 0.), (1., 1.), (2., 2.), (3., 3.)],
         }
     }
+    #[test]
+    fn speed_preserves_fractional_phase_across_blocks() {
+        let mut q = Timeline::default();
+        q.push_audio(block()).unwrap();
+        q.push_audio(Audio { pts: 1., ..block() }).unwrap();
+        let mut out = [0.; 6];
+        q.render(&mut out, 4, false, 1., 2.75);
+        assert_eq!(out, [0., 0., 2.75, 2.75, 1.5, 1.5]);
+    }
+
     #[test]
     fn pause_and_underflow_freeze_clock() {
         let mut q = Timeline::default();
