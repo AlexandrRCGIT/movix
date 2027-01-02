@@ -43,6 +43,9 @@ pub struct Audio {
 }
 
 pub trait VideoSink {
+    fn needs_redraw(&self) -> bool {
+        false
+    }
     fn present(&mut self, frame: &Video, cover: bool) -> Result<()>;
 }
 
@@ -249,3 +252,8 @@ mod tests {
 
 #[cfg(feature = "ffmpeg")]
 pub mod ffmpeg;
+
+mod playback;
+pub use playback::{AudioFeed, Player, Status};
+#[cfg(all(windows, feature = "windows-output"))]
+pub mod windows;
