@@ -1,0 +1,15 @@
+[package]
+name = "video-player-engine"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+ffmpeg = ["dep:ffmpeg-next"]
+windows-output = ["dep:cpal", "dep:windows-sys"]
+
+[dependencies]
+ffmpeg-next = { version = "8", optional = true, default-features = false, features = ["format", "software-scaling", "software-resampling"] }
+
+[target.'cfg(windows)'.dependencies]
+cpal = { version = "0.15", optional = true }
+windows-sys = { version = "0.59", optional = true, features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

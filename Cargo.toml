@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/shared",
+    "crates/video-player-engine",
     "apps/server",
     "apps/desktop/src-tauri",
 ]
