@@ -1,0 +1,255 @@
+//! FFmpeg backend. Codec objects and the scaler stay on the producer thread.
+use super::*;
+use av::{codec, ffi, format, frame, media::Type, software};
+use ffmpeg_next as av;
+use std::ffi::{c_void, CString};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+fn error(e: av::Error) -> String {
+    e.to_string()
+}
+
+pub struct Input {
+    // Drop the input before releasing the callback's backing allocation.
+    ctx: format::context::Input,
+    cancel: Arc<AtomicBool>,
+    start: i64,
+    audio: usize,
+    video: usize,
+}
+
+unsafe extern "C" fn interrupted(data: *mut c_void) -> i32 {
+    // SAFETY: open() holds the Arc throughout opening and then moves it into Input.
+    unsafe { &*data.cast::<AtomicBool>() }.load(Ordering::Relaxed) as i32
+}
+
+fn input(url: &str, cancel: &Arc<AtomicBool>) -> Result<format::context::Input> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("Expected HTTP(S) URL".into());
+    }
+    let url = CString::new(url).map_err(|_| "Invalid URL")?;
+    let mut options = av::Dictionary::new();
+    options.set("protocol_whitelist", "http,https,tcp,tls,crypto");
+    options.set("rw_timeout", "8000000");
+    options.set("tls_verify", "1");
+    // ffmpeg-next exposes options and interrupt separately. Install both before open.
+    unsafe {
+        let mut ctx = ffi::avformat_alloc_context();
+        if ctx.is_null() {
+            return Err("Cannot allocate input".into());
+        }
+        (*ctx).interrupt_callback = ffi::AVIOInterruptCB {
+            callback: Some(interrupted),
+            opaque: Arc::as_ptr(cancel).cast_mut().cast(),
+        };
+        let mut dict = options.disown();
+        let code =
+            ffi::avformat_open_input(&mut ctx, url.as_ptr(), std::ptr::null_mut(), &mut dict);
+        ffi::av_dict_free(&mut dict);
+        if code < 0 {
+            return Err(error(code.into()));
+        }
+        let input = format::context::Input::wrap(ctx);
+        let code = ffi::avformat_find_stream_info(ctx, std::ptr::null_mut());
+        if code < 0 {
+            return Err(error(code.into()));
+        }
+        Ok(input)
+    }
+}
+
+impl Demux for Input {
+    type Data = av::Packet;
+    fn duration(&self) -> f64 {
+        self.ctx.duration().max(0) as f64 / 1e6
+    }
+    fn seek(&mut self, seconds: f64) -> Result<()> {
+        let target = self.start.saturating_add((seconds * 1e6) as i64);
+        self.ctx.seek(target, ..target).map_err(error)
+    }
+    fn read(&mut self) -> Result<Option<Packet<Self::Data>>> {
+        while !self.cancel.load(Ordering::Relaxed) {
+            let mut p = av::Packet::empty();
+            match p.read(&mut self.ctx) {
+                Ok(()) if p.stream() == self.audio => return Ok(Some(Packet::Audio(p))),
+                Ok(()) if p.stream() == self.video => return Ok(Some(Packet::Video(p))),
+                Ok(()) => continue,
+                Err(av::Error::Eof) => return Ok(None),
+                Err(e) => return Err(error(e)),
+            }
+        }
+        Err("Stopped".into())
+    }
+}
+
+macro_rules! decoder {
+    ($kind:ident) => {
+        impl Decoder<av::Packet> for codec::decoder::$kind {
+            type Frame = frame::$kind;
+            fn reset(&mut self) {
+                self.flush();
+            }
+            fn decode(&mut self, packet: Option<&av::Packet>) -> Result<Vec<Self::Frame>> {
+                match packet {
+                    Some(p) => self.send_packet(p),
+                    None => self.send_eof(),
+                }
+                .map_err(error)?;
+                let mut frames = Vec::new();
+                loop {
+                    let mut frame = frame::$kind::empty();
+                    match self.receive_frame(&mut frame) {
+                        Ok(()) => frames.push(frame),
+                        Err(av::Error::Eof) => break,
+                        Err(av::Error::Other { errno }) if errno == av::error::EAGAIN => break,
+                        Err(e) => return Err(error(e)),
+                    }
+                }
+                Ok(frames)
+            }
+        }
+    };
+}
+decoder!(Audio);
+decoder!(Video);
+
+struct TimeBase {
+    unit: f64,
+    start: f64,
+}
+impl TimeBase {
+    fn pts(&self, stamp: Option<i64>) -> Result<f64> {
+        Ok(stamp.ok_or("Missing timestamp")? as f64 * self.unit - self.start)
+    }
+}
+
+pub struct Stereo(TimeBase, Option<software::resampling::Context>);
+impl Convert<frame::Audio> for Stereo {
+    type Output = Audio;
+    fn convert(&mut self, mut f: frame::Audio) -> Result<Audio> {
+        let pts = self.0.pts(f.timestamp())?;
+        let rate = f.rate();
+        if f.channel_layout().is_empty() {
+            f.set_channel_layout(av::ChannelLayout::default(i32::from(f.channels())));
+        }
+        if self.1.as_ref().is_none_or(|c| {
+            let i = c.input();
+            (i.format, i.channel_layout, i.rate) != (f.format(), f.channel_layout(), rate)
+        }) {
+            self.1 = Some(
+                software::resampling::Context::get(
+                    f.format(),
+                    f.channel_layout(),
+                    rate,
+                    format::Sample::F32(format::sample::Type::Packed),
+                    av::ChannelLayout::STEREO,
+                    rate,
+                )
+                .map_err(error)?,
+            );
+        }
+        let mut pcm = frame::Audio::empty();
+        self.1.as_mut().unwrap().run(&f, &mut pcm).map_err(error)?;
+        Ok(Audio {
+            pts,
+            rate,
+            samples: pcm.plane::<(f32, f32)>(0).to_vec(),
+        })
+    }
+}
+
+struct Pixels(frame::Video);
+impl AsRef<[u8]> for Pixels {
+    fn as_ref(&self) -> &[u8] {
+        self.0.data(0)
+    }
+}
+
+pub struct Bgra(TimeBase, Option<software::scaling::Context>);
+impl Convert<frame::Video> for Bgra {
+    type Output = Video;
+    fn convert(&mut self, f: frame::Video) -> Result<Video> {
+        let pts = self.0.pts(f.timestamp())?;
+        let (width, height) = (f.width(), f.height());
+        if width == 0 || height == 0 || width > 4096 || height > 2160 {
+            return Err("Unsupported frame size".into());
+        }
+        if self.1.as_ref().is_none_or(|c| {
+            let i = c.input();
+            (i.format, i.width, i.height) != (f.format(), width, height)
+        }) {
+            self.1 = Some(
+                software::scaling::Context::get(
+                    f.format(),
+                    width,
+                    height,
+                    format::Pixel::BGRA,
+                    width,
+                    height,
+                    software::scaling::Flags::BILINEAR,
+                )
+                .map_err(error)?,
+            );
+        }
+        let mut bgra = frame::Video::empty();
+        self.1.as_mut().unwrap().run(&f, &mut bgra).map_err(error)?;
+        Ok(Video {
+            pts,
+            width,
+            height,
+            stride: bgra.stride(0),
+            pixels: Box::new(Pixels(bgra)),
+        })
+    }
+}
+
+pub type Reader = Pipeline<Input, codec::decoder::Audio, codec::decoder::Video, Stereo, Bgra>;
+
+pub fn open(url: &str, cancel: Arc<AtomicBool>) -> Result<Reader> {
+    av::init().map_err(error)?;
+    let ctx = input(url, &cancel)?;
+    // AVFormatContext owns the start timestamp for the common A/V timeline.
+    let start = unsafe { (*ctx.as_ptr()).start_time };
+    let start = if start == ffi::AV_NOPTS_VALUE {
+        0
+    } else {
+        start
+    };
+    let track = |kind| {
+        let stream = ctx.streams().best(kind).ok_or("Missing track")?;
+        let decoder = codec::context::Context::from_parameters(stream.parameters())
+            .map_err(error)?
+            .decoder();
+        Ok::<_, String>((
+            stream.index(),
+            TimeBase {
+                unit: stream.time_base().into(),
+                start: start as f64 / 1e6,
+            },
+            decoder,
+        ))
+    };
+    let (a, at, audio) = track(Type::Audio)?;
+    let (v, vt, video) = track(Type::Video)?;
+    Ok(Pipeline {
+        demux: Input {
+            ctx,
+            cancel,
+            start,
+            audio: a,
+            video: v,
+        },
+        audio: audio.audio().map_err(error)?,
+        video: video.video().map_err(error)?,
+        resample: Stereo(at, None),
+        scale: Bgra(vt, None),
+    })
+}
+
+/// Opt in at the application level. libav's default logger prints signed segment URLs.
+pub fn silence_library_logs() {
+    av::log::set_level(av::log::Level::Quiet);
+}

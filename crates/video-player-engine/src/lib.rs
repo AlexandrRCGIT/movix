@@ -246,3 +246,6 @@ mod tests {
         assert_eq!(q.position, 1.);
     }
 }
+
+#[cfg(feature = "ffmpeg")]
+pub mod ffmpeg;
